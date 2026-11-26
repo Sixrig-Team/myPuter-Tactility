@@ -8,8 +8,12 @@
 
 #include <tactility/concurrent/mutex.h>
 #include <tactility/device.h>
+#include <tactility/drivers/backlight.h>
 #include <tactility/drivers/display.h>
+#include <tactility/file_ops.h>
+#include <tactility/log.h>
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <utility>
@@ -25,6 +29,17 @@ struct FileMutex {
 // The settings app and the auto-rotate service both save, and a save must not overlap a load or another save
 static FileMutex file_mutex;
 
+struct BacklightSaveState {
+    Mutex mutex {};
+    uint8_t duty = 0;
+    bool queued = false;
+
+    BacklightSaveState() { mutex_construct(&mutex); }
+    ~BacklightSaveState() { mutex_destruct(&mutex); }
+};
+
+static BacklightSaveState backlight_save_state;
+
 static std::string getSettingsFilePath() {
     char path[256];
     if (app_paths_get_user_data_path("tactility.display", "display.properties", path, sizeof(path)) != ERROR_NONE) {
@@ -36,9 +51,6 @@ static std::string getSettingsFilePath() {
 constexpr auto* SETTINGS_KEY_ORIENTATION = "orientation";
 constexpr auto* SETTINGS_KEY_GAMMA_CURVE = "gammaCurve";
 constexpr auto* SETTINGS_KEY_BACKLIGHT_DUTY = "backlightDuty";
-constexpr auto* SETTINGS_KEY_TIMEOUT_ENABLED = "backlightTimeoutEnabled";
-constexpr auto* SETTINGS_KEY_TIMEOUT_MS = "backlightTimeoutMs";
-constexpr auto* SETTINGS_KEY_SCREENSAVER_TYPE = "screensaverType";
 constexpr auto* SETTINGS_KEY_AUTO_ROTATE_ENABLED = "autoRotateEnabled";
 
 // Uses the kernel display, so it also works while LVGL isn't running
@@ -90,45 +102,6 @@ static bool fromString(const std::string& str, Orientation& orientation) {
     }
 }
 
-static std::string toString(ScreensaverType type) {
-    switch (type) {
-        using enum ScreensaverType;
-        case None:
-            return "None";
-        case BouncingBalls:
-            return "BouncingBalls";
-        case Mystify:
-            return "Mystify";
-        case MatrixRain:
-            return "MatrixRain";
-        case StackChan:
-            return "StackChan";
-        default:
-            std::unreachable();
-    }
-}
-
-static bool fromString(const std::string& str, ScreensaverType& type) {
-    if (str == "None") {
-        type = ScreensaverType::None;
-        return true;
-    } else if (str == "BouncingBalls") {
-        type = ScreensaverType::BouncingBalls;
-        return true;
-    } else if (str == "Mystify") {
-        type = ScreensaverType::Mystify;
-        return true;
-    } else if (str == "MatrixRain") {
-        type = ScreensaverType::MatrixRain;
-        return true;
-    } else if (str == "StackChan") {
-        type = ScreensaverType::StackChan;
-        return true;
-    } else {
-        return false;
-    }
-}
-
 enum class LoadResult {
     Loaded,
     /** There is no settings file */
@@ -170,24 +143,6 @@ static LoadResult loadUnlocked(DisplaySettings& settings) {
         }
     }
 
-    bool timeout_enabled = false;
-    auto timeout_enabled_entry = map.find(SETTINGS_KEY_TIMEOUT_ENABLED);
-    if (timeout_enabled_entry != map.end()) {
-        timeout_enabled = (timeout_enabled_entry->second == "1" || timeout_enabled_entry->second == "true" || timeout_enabled_entry->second == "True");
-    }
-
-    uint32_t timeout_ms = 60000; // default 60s
-    auto timeout_ms_entry = map.find(SETTINGS_KEY_TIMEOUT_MS);
-    if (timeout_ms_entry != map.end()) {
-        timeout_ms = static_cast<uint32_t>(std::strtoul(timeout_ms_entry->second.c_str(), nullptr, 10));
-    }
-
-    auto screensaver_entry = map.find(SETTINGS_KEY_SCREENSAVER_TYPE);
-    ScreensaverType screensaver_type = ScreensaverType::BouncingBalls;
-    if (screensaver_entry != map.end()) {
-        fromString(screensaver_entry->second, screensaver_type);
-    }
-
     bool auto_rotate_enabled = false;
     auto auto_rotate_enabled_entry = map.find(SETTINGS_KEY_AUTO_ROTATE_ENABLED);
     if (auto_rotate_enabled_entry != map.end()) {
@@ -197,9 +152,6 @@ static LoadResult loadUnlocked(DisplaySettings& settings) {
     settings.orientation = orientation;
     settings.gammaCurve = gamma_curve;
     settings.backlightDuty = backlight_duty;
-    settings.backlightTimeoutEnabled = timeout_enabled;
-    settings.backlightTimeoutMs = timeout_ms;
-    settings.screensaverType = screensaver_type;
     settings.autoRotateEnabled = auto_rotate_enabled;
 
     return LoadResult::Loaded;
@@ -210,9 +162,6 @@ DisplaySettings getDefault() {
         .orientation = getDefaultOrientation(),
         .gammaCurve = 1,
         .backlightDuty = 200,
-        .backlightTimeoutEnabled = false,
-        .backlightTimeoutMs = 60000,
-        .screensaverType = ScreensaverType::BouncingBalls,
         .autoRotateEnabled = false
     };
 }
@@ -238,9 +187,6 @@ static bool saveUnlocked(const DisplaySettings& settings) {
     map[SETTINGS_KEY_BACKLIGHT_DUTY] = std::to_string(settings.backlightDuty);
     map[SETTINGS_KEY_GAMMA_CURVE] = std::to_string(settings.gammaCurve);
     map[SETTINGS_KEY_ORIENTATION] = toString(settings.orientation);
-    map[SETTINGS_KEY_TIMEOUT_ENABLED] = settings.backlightTimeoutEnabled ? "1" : "0";
-    map[SETTINGS_KEY_TIMEOUT_MS] = std::to_string(settings.backlightTimeoutMs);
-    map[SETTINGS_KEY_SCREENSAVER_TYPE] = toString(settings.screensaverType);
     map[SETTINGS_KEY_AUTO_ROTATE_ENABLED] = settings.autoRotateEnabled ? "1" : "0";
     auto settings_path = getSettingsFilePath();
     if (!file::findOrCreateParentDirectory(settings_path, 0755)) {
@@ -256,24 +202,139 @@ bool save(const DisplaySettings& settings) {
     return saved;
 }
 
+/** Must be called with file_mutex held */
+static bool loadForPartialSaveUnlocked(DisplaySettings& settings) {
+    switch (loadUnlocked(settings)) {
+        case LoadResult::Loaded:
+            return true;
+        case LoadResult::Missing:
+            settings = getDefault();
+            return true;
+        case LoadResult::Failed:
+            // Saving defaults would replace the other settings of a file that is only temporarily unreadable
+            return false;
+    }
+    return false;
+}
+
 bool saveOrientation(Orientation orientation) {
     mutex_lock(&file_mutex.mutex);
     DisplaySettings settings;
-    switch (loadUnlocked(settings)) {
-        case LoadResult::Loaded:
-            break;
-        case LoadResult::Missing:
-            settings = getDefault();
-            break;
-        case LoadResult::Failed:
-            // Saving defaults would replace the other settings of a file that is only temporarily unreadable
-            mutex_unlock(&file_mutex.mutex);
-            return false;
+    if (!loadForPartialSaveUnlocked(settings)) {
+        mutex_unlock(&file_mutex.mutex);
+        return false;
     }
     settings.orientation = orientation;
     const bool saved = saveUnlocked(settings);
     mutex_unlock(&file_mutex.mutex);
     return saved;
+}
+
+bool saveOrientationAndAutoRotate(Orientation orientation, bool autoRotateEnabled) {
+    mutex_lock(&file_mutex.mutex);
+    DisplaySettings settings;
+    if (!loadForPartialSaveUnlocked(settings)) {
+        mutex_unlock(&file_mutex.mutex);
+        return false;
+    }
+    settings.orientation = orientation;
+    settings.autoRotateEnabled = autoRotateEnabled;
+    const bool saved = saveUnlocked(settings);
+    mutex_unlock(&file_mutex.mutex);
+    return saved;
+}
+
+bool saveBacklightDuty(uint8_t duty) {
+    mutex_lock(&file_mutex.mutex);
+    DisplaySettings settings;
+    if (!loadForPartialSaveUnlocked(settings)) {
+        mutex_unlock(&file_mutex.mutex);
+        return false;
+    }
+    settings.backlightDuty = duty;
+    const bool saved = saveUnlocked(settings);
+    mutex_unlock(&file_mutex.mutex);
+    return saved;
+}
+
+static void saveLatestBacklightDuty(void*) {
+    for (;;) {
+        mutex_lock(&backlight_save_state.mutex);
+        const uint8_t duty = backlight_save_state.duty;
+        mutex_unlock(&backlight_save_state.mutex);
+
+        if (!saveBacklightDuty(duty)) {
+            LOG_E("DisplaySettings", "Failed to save brightness");
+        }
+
+        mutex_lock(&backlight_save_state.mutex);
+        if (backlight_save_state.duty == duty) {
+            backlight_save_state.queued = false;
+            mutex_unlock(&backlight_save_state.mutex);
+            return;
+        }
+        mutex_unlock(&backlight_save_state.mutex);
+    }
+}
+
+bool queueSaveBacklightDuty(uint8_t duty) {
+    mutex_lock(&backlight_save_state.mutex);
+    backlight_save_state.duty = duty;
+    if (backlight_save_state.queued) {
+        mutex_unlock(&backlight_save_state.mutex);
+        return true;
+    }
+
+    backlight_save_state.queued = true;
+    const error_t result = file_ops_queue(saveLatestBacklightDuty, nullptr, nullptr);
+    if (result != ERROR_NONE) {
+        backlight_save_state.queued = false;
+    }
+    mutex_unlock(&backlight_save_state.mutex);
+    return result == ERROR_NONE;
+}
+
+Device* getBacklight() {
+    Device* display = nullptr;
+    if (device_get_first_by_type(&DISPLAY_TYPE, &display) != ERROR_NONE) {
+        return nullptr;
+    }
+    // Boards not yet migrated to the kernel display driver register a placeholder device (so the
+    // devicetree node resolves) with a NULL api - nothing for display_get_backlight() to act on.
+    if (device_get_driver(display)->api == nullptr) {
+        device_put(display);
+        return nullptr;
+    }
+    Device* backlight = nullptr;
+    display_get_backlight(display, &backlight);
+    device_put(display);
+    return backlight;
+}
+
+bool backlightSupportsBrightness(Device* backlight) {
+    return !(backlight_get_min_brightness(backlight) == 0 && backlight_get_max_brightness(backlight) == 1);
+}
+
+int32_t backlightPercentToBrightness(Device* backlight, int32_t percent) {
+    const int32_t min = backlight_get_min_brightness(backlight);
+    const int32_t range = backlight_get_max_brightness(backlight) - min;
+    const int32_t brightness = min + (std::clamp<int32_t>(percent, BACKLIGHT_MIN_PERCENT, 100) * range + 50) / 100;
+    // A brightness of 0 turns the backlight off
+    return brightness < 1 ? 1 : brightness;
+}
+
+int32_t backlightBrightnessToPercent(Device* backlight, int32_t brightness) {
+    // A backlight with few levels can't map a level back to the exact percentage, so the slider step of the level is used
+    for (int32_t percent = BACKLIGHT_MIN_PERCENT; percent <= 100; percent += BACKLIGHT_STEP_PERCENT) {
+        if (backlightPercentToBrightness(backlight, percent) == brightness) {
+            return percent;
+        }
+    }
+    const int32_t min = backlight_get_min_brightness(backlight);
+    const int32_t range = backlight_get_max_brightness(backlight) - min;
+    // A saved brightness can be out of range, e.g. when it was saved for another backlight driver
+    const int32_t clamped = std::clamp(brightness, min, min + range);
+    return range > 0 ? std::max(((clamped - min) * 100 + range / 2) / range, BACKLIGHT_MIN_PERCENT) : 100;
 }
 
 lv_display_rotation_t toLvglDisplayRotation(Orientation orientation) {

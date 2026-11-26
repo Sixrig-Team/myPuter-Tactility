@@ -1,5 +1,7 @@
 #include <Tactility/app/boot/BootInit.h>
 
+#include <algorithm>
+
 #include "Tactility/network/NtpPrivate.h"
 #include "Tactility/settings/TimePrivate.h"
 
@@ -14,11 +16,10 @@
 #include <tactility/time.h>
 
 #include <app/manager.h>
+#include <notification/notification.h>
 #include <app/manifest.h>
 #include <app/start.h>
 
-#include <Tactility/DeprecatedPaths.h>
-#include <Tactility/MountPoints.h>
 #include <Tactility/PanicHandler.h>
 #include <Tactility/TactilityPrivate.h>
 #include <Tactility/app/boot/BootScreen.h>
@@ -125,6 +126,12 @@ void setupDisplay() {
         if (settings::display::load(settings)) {
         } else {
             settings = settings::display::getDefault();
+        }
+
+        // A brightness can be saved below the minimum by an older firmware
+        if (settings::display::backlightSupportsBrightness(backlight)) {
+            const auto min_duty = settings::display::backlightPercentToBrightness(backlight, settings::display::BACKLIGHT_MIN_PERCENT);
+            settings.backlightDuty = static_cast<uint8_t>(std::max<int32_t>(settings.backlightDuty, min_duty));
         }
 
         if (backlight_set_brightness(backlight, settings.backlightDuty) == ERROR_NONE) {
@@ -369,6 +376,12 @@ bool bootInit(TickType_t startTime) {
     }
 
     registerApps();
+
+    if (!data_storage_missing) {
+        // Reads the settings of the senders here instead of when the first notification is sent from a service task
+        LOG_I(TAG, "Preload notifications");
+        notification_preload();
+    }
 
     if (data_storage_missing) {
         showMessageAndRebootOrPowerOff(screen, { "Storage not found.", "Insert SD card and reboot." });

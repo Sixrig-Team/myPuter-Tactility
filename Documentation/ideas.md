@@ -4,25 +4,25 @@
 
 ## Higher Priority
 
-- Pick better icon for toggling touch in remote.py
-- Files app: make reusable system UI for pagination?
-- Move more window management code from Tactility/ to window-manager
-- Newer Meshtastic firmware supports per-node public-key direct messages.
+- Notification sounds and vibration
+- Add a "Use Cases" and/or "For Professionals" to main website
+  Target groups: Technicians, Tinkerers, Gamers
 
 ## Medium Priority
 
-- 2 finger swipe for scroll in simulator
-- Tab5: UI hangs when app installs (not download phase, but file unpacking phase)
+- Apps should be able to register compatible file extensions that they can open.
+- Power management API to expose suspend/(deep)sleep(and auto-wake with timer)/power off.
+- Check if main mesh task stack (8kB) can move to external RAM when available. Shift file IO to file_ops?
+- SystemInfo is causing stack overflow when clicking on task to see its details
+- Build P4 firmware flasher into main OS. Support firmware updates from Software app. Offer several versions/variants of the Wi-Fi firmware.
+- Sound settings: need API and UI for default playback and recording device selection
+- saveBacklightDuty() and similar settings should be bound to a device
+- "data" and "/data": Rename to "internal"? Find and get rid of hard-coding these names?
+- Copy/paste buffer
 - Add "Downloading Apps" step in Setup that downloads useful apps.
   It's an optional step at the end that only shows if wifi is connected.
-- Watch and others: sleep/wake support. "With a button to save energy of the screen while not having to turn the gps off by disabling power. Also could put device into pocket without worrying about pressing things on touchscreen.". Considere adding a list of hardware that supports on/off and have the user select which hardware turns on/off with light sleep. (not to confuse with ESP light sleep)
-Consider adding a light/deep sleep mode:
-  tt light sleep: esp32 does not go in sleep mode, user decides which devices go off (e.g. display+lvgl, wifi, lora, etc.)
-  tt deep sleep: esp32 goes into "esp light sleep" mode
 - Improve watch interface. Consider adding some sort of device classification so UI in apps can choose to optimize for the watch.
 - Update timezones.csv wrt 2026e, write tests for related code
-- Notification support
-- Low/critical memory warning test/rework
 - Try https://github.com/bootdsc/Fastwave-Eink-Driver with CL-32 e-paper.
 - Pick different font to improve monochrome screen readability (or change the weight).
 - Inspect code for memory improvements: replace `std::*` with `tt::std::*`
@@ -35,7 +35,6 @@ Consider adding a light/deep sleep mode:
   scheduler.cpp's DeferredUnload relies on pthread_exit()'s forced unwind running its destructor.
   Without exceptions, an app that calls exit() is never unloaded and the next app start waits the full timeout.
 - netutils-module: ping, wget, ifconfig, nslookup, etc.
-- Core2: support power off via software
 - Make it clearer to end-users that an SD card is required to run Tactility
 - Warn if file operations are done from prohibited tasks (e.g. lvgl task)
 - stopAppFromToolbar() in lvgl/Lvgl.cpp stops the top-most app. Change it so the toolbar knows for which app id it is created, so it can rely on that.
@@ -46,9 +45,11 @@ Consider adding a light/deep sleep mode:
   Create some kind of "intent" handler like on Android.
   The intent can have an action (e.g. view), a URL and an optional bundle.
   The manifest can provide the intent handler
-- Core2: support power off via software
 - Try out speed optimizations: https://docs.espressif.com/projects/esp-faq/en/latest/software-framework/peripherals/lcd.html
   (relates to CONFIG_ESP32S3_DATA_CACHE_LINE_64B that is in use for RGB displays via the `device.properties` fix/workaround)
+- Default `gamma-curve` to 0 (the panel's own default) instead of 1 in the other display driver bindings
+  (st7789-i8080, st7796, st7796-i8080, st7735, ili9341, jd9853). The st7789 one already does.
+  Affects devices that don't set it: check them on hardware first and set `gamma-curve = <1>;` where the old look is needed.
 
 ## Lower Priority
 
@@ -68,22 +69,8 @@ Consider adding a light/deep sleep mode:
 - Make WiFi setup app that starts an access point and hosts a webpage to set up the device.
   This will be useful for devices without a screen, a small screen or a non-touch screen.
 
-# Nice-to-haves
-
-- Audio player app
-- Audio recording app
-
 # App Ideas
 
-- Map widget:
-  https://github.com/portapack-mayhem/mayhem-firmware/blob/b66d8b1aa178d8a9cd06436fea788d5d58cb4c8d/firmware/application/ui/ui_geomap.cpp
-  https://github.com/portapack-mayhem/mayhem-firmware/blob/b66d8b1aa178d8a9cd06436fea788d5d58cb4c8d/firmware/tools/generate_world_map.bin.py
-  https://github.com/portapack-mayhem/mayhem-firmware/releases
-- Weather app: https://lab.flipper.net/apps/flip_weather
-- wget app: https://lab.flipper.net/apps/web_crawler (add profiles for known public APIs?)
-- Chip 8 emulator
-- Discord bot
-- IR transceiver app
-- Investigate CSI https://stevenmhernandez.github.io/ESP32-CSI-Tool/
-- Calendar
-- RSS reader
+- Weather app
+- IR transceiver
+

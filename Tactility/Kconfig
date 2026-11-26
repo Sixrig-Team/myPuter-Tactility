@@ -21,6 +21,13 @@ menu "Tactility App"
         help
             The name of the directory in Devices/
             See https://docs.tactilityproject.org for formatting guidance.
+    config TT_APP_HUB_ONLINE
+        bool "App Hub online features"
+        default y
+        help
+            Allows App Hub to download the app catalog, install apps and update apps, and includes the Software app.
+            When disabled, App Hub only lists the installed apps and uninstalls them.
+            Devices without PSRAM disable it, as they don't have the memory for a TLS connection.
     config TT_FONT_DEFAULT_SIZE
         int "Default font size"
         default 14
@@ -39,6 +46,18 @@ menu "Tactility App"
         range 0 100
         help
             Default size of widgets, from 0 (compact) to 100 (regular). Users can change it in the Appearance app.
+    config TT_LAUNCHER_ICON_SIZE_SCALE
+        int "Launcher icon size scale (%)"
+        default 100
+        range 25 400
+        help
+            Scale of the launcher icons relative to the default size, which is derived from the default font size.
+    config TT_LAUNCHER_ICON_SPACING_SCALE
+        int "Launcher icon spacing scale (%)"
+        default 100
+        range 0 400
+        help
+            Scale of the spacing between the launcher icons and around them, relative to the default spacing.
     config TT_LVGL_DRAW_BUFFER_LINES
         int "Lines per LVGL draw buffer"
         default 0
@@ -46,6 +65,12 @@ menu "Tactility App"
         help
             Number of display lines in an LVGL draw buffer. 0 uses a tenth of the vertical resolution.
             A smaller buffer uses less memory and needs more flushes.
+    config TT_LVGL_PREFER_EXTERNAL_RAM
+        bool "Prefer external RAM for LVGL draw buffers"
+        default n
+        help
+            Allocates LVGL draw buffers from external RAM instead of DMA-capable internal RAM.
+            Only safe for displays that never DMA directly from the draw buffer.
     config TT_AUTO_START_APP_ID
         string "Auto Start App ID"
         default ""
@@ -111,14 +136,6 @@ menu "Tactility App"
         help
             Play a short vibration pulse when boot finishes, using the strength from the
             Vibration settings. No pulse is played when vibration is disabled there.
-    config TT_DISPLAY_IDLE_TICK_MS
-        int "Display idle tick interval (ms)"
-        default 50
-        range 10 200
-        help
-            How often the display-idle service wakes to drive the screensaver animation and poll the
-            backlight timeout. Lower it on boards with a fast panel so the screensaver animates at
-            the panel's refresh rate; higher values reduce wakeups and save power.
     config TT_LANGUAGE_SELECTION
         bool "Language selection"
         default y

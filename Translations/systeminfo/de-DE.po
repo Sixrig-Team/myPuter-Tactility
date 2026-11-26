@@ -3,44 +3,113 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Language: de-DE\n"
 
+msgid " · largest block {}"
+msgstr " · größter Block {}"
+
 msgid "(unnamed)"
 msgstr "(unbenannt)"
 
-msgid "External"
-msgstr "Extern"
+msgid "About"
+msgstr "Info"
 
-msgid "Failed to allocate memory for task list"
-msgstr "Speicher für die Task-Liste konnte nicht reserviert werden"
+msgid "All"
+msgstr "Alle"
 
-msgid "Hardware model: {}"
-msgstr "Hardware-Modell: {}"
+msgid "Chip"
+msgstr "Chip"
 
-msgid "Hardware vendor: {}"
-msgstr "Hardware-Hersteller: {}"
+msgid "Device"
+msgstr "Gerät"
+
+msgid "Display"
+msgstr "Display"
+
+msgid "Flash"
+msgstr "Flash"
 
 msgid "Internal"
 msgstr "Intern"
 
-msgid "System Info"
-msgstr "Systeminfo"
+msgid "External"
+msgstr "Extern"
 
-msgid "blocked"
-msgstr "blockiert"
+msgid "RAM"
+msgstr "RAM"
 
-msgid "deleted"
-msgstr "gelöscht"
+msgid "Low stack first"
+msgstr "Wenig Stack zuerst"
 
-msgid "invalid"
-msgstr "ungültig"
+msgid "Memory"
+msgstr "Speicher"
 
-msgid "ready"
-msgstr "bereit"
+msgid "Model"
+msgstr "Modell"
 
-msgid "running"
-msgstr "läuft"
+msgid "Paused"
+msgstr "Pausiert"
 
-msgid "suspended"
-msgstr "angehalten"
+msgid "Paused tasks"
+msgstr "Pausierte Aufgaben"
 
-msgid "{} / {} {} free ({} / {} bytes)"
-msgstr "{} / {} {} frei ({} / {} Bytes)"
+msgid "Priority"
+msgstr "Priorität"
+
+msgid "Ready"
+msgstr "Bereit"
+
+msgid "Ready to run"
+msgstr "Bereit zum Laufen"
+
+msgid "Running"
+msgstr "Aktiv"
+
+msgid "Running now"
+msgstr "Laufen gerade"
+
+msgid "SD card"
+msgstr "SD-Karte"
+
+msgid "Software"
+msgstr "Software"
+
+msgid "Stack minimum"
+msgstr "Minimaler Stack"
+
+msgid "State"
+msgstr "Status"
+
+msgid "Storage"
+msgstr "Speicherplatz"
+
+msgid "Tasks"
+msgstr "Aufgaben"
+
+msgid "Uptime"
+msgstr "Laufzeit"
+
+msgid "Vendor"
+msgstr "Hersteller"
+
+msgid "Version {}"
+msgstr "Version {}"
+
+msgid "Waiting"
+msgstr "Wartend"
+
+msgid "Waiting for something"
+msgstr "Warten auf etwas"
+
+msgid "{} d {} h"
+msgstr "{} T {} Std"
+
+msgid "{} free of {}"
+msgstr "{} von {} frei"
+
+msgid "{} h {} min"
+msgstr "{} Std {} Min"
+
+msgid "{} min"
+msgstr "{} Min"
+
+msgid "{} · {} cores"
+msgstr "{} · {} Kerne"

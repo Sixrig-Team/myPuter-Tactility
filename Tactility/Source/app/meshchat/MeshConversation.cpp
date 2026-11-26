@@ -1,7 +1,7 @@
 
 #define L10N_APP "mesh"
 #include <Tactility/i18n/AppDomain.h>
-#include <Tactility/app/alertdialog/AlertDialog.h>
+#include <Tactility/app/dialog/Dialog.h>
 #include <Tactility/app/meshchat/MeshChatCommon.h>
 
 #include <app/event.h>
@@ -25,6 +25,7 @@
 #include <lvgl/icons/shared.h>
 #include <lvgl/lvgl.h>
 #include <lvgl/theme.h>
+#include <lvgl/widgets/text_button.h>
 #include <lvgl/widgets/toolbar.h>
 
 #include <cstring>
@@ -39,7 +40,8 @@ extern const ::AppManifest conversationManifest;
 namespace {
 
 constexpr auto* TAG = "MeshConversation";
-constexpr size_t MESSAGE_LIMIT = 30;
+/** The messages that are loaded at once: the newest ones when the conversation opens, and older ones on request */
+constexpr size_t PAGE_SIZE = 50;
 
 /** The counts of a message that is retried or repeated. They are only known while this app listens. */
 struct DeliveryDetail {
@@ -51,10 +53,18 @@ struct DeliveryDetail {
 struct Context {
     uint32_t appInstanceId;
     TaskEventGroup* eventGroup = nullptr;
-    uint32_t removeBit = 0;
-    uint32_t infoBit = 0;
-    uint32_t removeDialogId = 0;
-    uint32_t messageDialogId = 0;
+    uint32_t menuBit = 0;
+    uint32_t loadOlderBit = 0;
+    /** Signaled by a selection dialog, which stores what it was for in selectKind, and the selected index in selectResult, first */
+    uint32_t selectResultBit = 0;
+    enum class SelectKind { Menu, Notifications } selectKind = SelectKind::Menu;
+    int32_t selectResult = WINDOW_DIALOG_DISMISSED;
+    /** The action of each option of the open menu */
+    tt::std::vector<int> menuItems;
+    /** Signaled by a confirmation dialog, which stores what it was for in confirmKind, and the pressed button in confirmResult, first */
+    uint32_t confirmBit = 0;
+    enum class Confirm { Remove, DeleteHistory } confirmKind = Confirm::Remove;
+    int32_t confirmResult = WINDOW_DIALOG_DISMISSED;
     bool isContact = true;
     /** A channel with a key that isn't derived from its name, so it has to be shared */
     bool isPrivateChannel = false;
@@ -63,11 +73,17 @@ struct Context {
     ::std::string title;
     /** Oldest first */
     tt::std::deque<MeshMessage> messages;
+    /** The most messages that are kept, which grows with every page of older messages */
+    size_t messageLimit = PAGE_SIZE;
+    /** Whether the conversation has messages that are older than the ones that are loaded */
+    bool hasOlder = false;
     /** By seq of the message. Changed with the LVGL lock held, as the widgets are rebuilt from it. */
     tt::std::map<uint32_t, DeliveryDetail> details;
     // Valid while the window is shown
     lv_obj_t* statusLabel = nullptr;
     lv_obj_t* list = nullptr;
+    /** The first child of the list while there are older messages */
+    lv_obj_t* loadOlderButton = nullptr;
     lv_obj_t* input = nullptr;
 };
 
@@ -130,7 +146,14 @@ lv_color_t getSenderColor(lv_obj_t* obj, const MeshMessage& message) {
     for (const char* c = message.sender_name; *c != '\0'; c++) {
         hash = (hash ^ static_cast<uint8_t>(*c)) * 16777619u;
     }
-    const auto color = lv_color_hsv_to_rgb(hash % 360, 60, 70);
+    // Mixes the bits, as the hash of similar names differs little in its low bits. The saturation and value vary too, so
+    // names that end up with a similar hue still get different colours.
+    hash ^= hash >> 16;
+    hash *= 0x85ebca6bu;
+    hash ^= hash >> 13;
+    hash *= 0xc2b2ae35u;
+    hash ^= hash >> 16;
+    const auto color = lv_color_hsv_to_rgb(hash % 360, 55 + ((hash >> 9) % 3) * 20, 60 + ((hash >> 13) % 3) * 15);
     const bool darkTheme = lv_color_luminance(lv_obj_get_style_text_color(obj, LV_PART_MAIN)) > 127;
     return darkTheme ? lv_color_darken(color, LV_OPA_40) : lv_color_lighten(color, LV_OPA_50);
 }
@@ -166,7 +189,7 @@ lv_color_t getBarColor(lv_obj_t* obj, const MeshMessage& message, lv_color_t sen
 }
 
 /** Requires the LVGL lock. Messages of the user are right-aligned. */
-void createMessageItem(Context* ctx, const MeshMessage& message) {
+lv_obj_t* createMessageItem(Context* ctx, const MeshMessage& message) {
     const bool right = message.outgoing;
     const auto color = getSenderColor(ctx->list, message);
 
@@ -231,12 +254,42 @@ void createMessageItem(Context* ctx, const MeshMessage& message) {
         lv_obj_set_style_text_color(status, getMutedTextColor(status), LV_STATE_DEFAULT);
         lv_label_set_text(status, getStatusText(ctx, message).c_str());
     }
+    return item;
 }
 
 /** Requires the LVGL lock */
 void scrollToNewest(Context* ctx) {
     lv_obj_update_layout(ctx->list);
     lv_obj_scroll_to_y(ctx->list, LV_COORD_MAX, LV_ANIM_OFF);
+}
+
+void onLoadOlderPressed(lv_event_t* event) {
+    auto* ctx = static_cast<Context*>(lv_event_get_user_data(event));
+    task_event_group_signal(ctx->eventGroup, ctx->loadOlderBit);
+}
+
+/** Requires the LVGL lock. The button is at the scroll limit of the list, above the oldest message. */
+void createLoadOlderButton(Context* ctx) {
+    ctx->loadOlderButton = lvgl_text_button_create(ctx->list);
+    lv_obj_set_width(ctx->loadOlderButton, LV_PCT(100));
+    lv_obj_add_event_cb(ctx->loadOlderButton, onLoadOlderPressed, LV_EVENT_SHORT_CLICKED, ctx);
+    auto* label = lv_label_create(ctx->loadOlderButton);
+    lv_label_set_text(label, tr("Load more"));
+    lv_obj_center(label);
+    lv_obj_move_to_index(ctx->loadOlderButton, 0);
+}
+
+/** Requires the LVGL lock */
+void showMessages(Context* ctx) {
+    lv_obj_clean(ctx->list);
+    ctx->loadOlderButton = nullptr;
+    if (ctx->hasOlder) {
+        createLoadOlderButton(ctx);
+    }
+    for (const auto& message : ctx->messages) {
+        createMessageItem(ctx, message);
+    }
+    scrollToNewest(ctx);
 }
 
 /** Requires the LVGL lock */
@@ -265,14 +318,9 @@ void onSendPressed(lv_event_t* event) {
     }
 }
 
-void onRemovePressed(lv_event_t* event) {
+void onMenuPressed(lv_event_t* event) {
     auto* ctx = static_cast<Context*>(lv_event_get_user_data(event));
-    task_event_group_signal(ctx->eventGroup, ctx->removeBit);
-}
-
-void onInfoPressed(lv_event_t* event) {
-    auto* ctx = static_cast<Context*>(lv_event_get_user_data(event));
-    task_event_group_signal(ctx->eventGroup, ctx->infoBit);
+    task_event_group_signal(ctx->eventGroup, ctx->menuBit);
 }
 
 void onBackPressed(lv_event_t* event) {
@@ -294,10 +342,7 @@ void createWidgets(lv_obj_t* parent, void* userData) {
 
     auto* toolbar = lvgl_toolbar_create(parent, ctx->title.c_str());
     lvgl_toolbar_set_nav_action(toolbar, LV_SYMBOL_CLOSE, onBackPressed, ctx);
-    if (ctx->isPrivateChannel) {
-        addIconAction(toolbar, LVGL_ICON_SHARED_INFO, onInfoPressed, ctx);
-    }
-    addIconAction(toolbar, LVGL_ICON_SHARED_PERSON_REMOVE, onRemovePressed, ctx);
+    addIconAction(toolbar, LVGL_ICON_SHARED_MORE_VERT, onMenuPressed, ctx);
 
     ctx->statusLabel = lv_label_create(parent);
     lv_obj_set_width(ctx->statusLabel, LV_PCT(100));
@@ -314,10 +359,7 @@ void createWidgets(lv_obj_t* parent, void* userData) {
     if (auto* group = lv_group_get_default()) {
         lv_group_add_obj(group, ctx->list);
     }
-    for (const auto& message : ctx->messages) {
-        createMessageItem(ctx, message);
-    }
-    scrollToNewest(ctx);
+    showMessages(ctx);
 
     auto* inputBar = lv_obj_create(parent);
     lv_obj_set_size(inputBar, LV_PCT(100), LV_SIZE_CONTENT);
@@ -345,20 +387,81 @@ void destroyWidgets(void* userData) {
     auto* ctx = static_cast<Context*>(userData);
     ctx->statusLabel = nullptr;
     ctx->list = nullptr;
+    ctx->loadOlderButton = nullptr;
     ctx->input = nullptr;
+}
+
+/**
+ * Reads a page of the messages before @a beforeSeq, or of the newest messages for 0. Queries the service, so it's called without the LVGL lock.
+ * @param[out] page the messages, newest first
+ * @param[out] hasOlder whether there are messages before the page
+ * @return false when the messages couldn't be read
+ */
+bool readPage(const Context* ctx, uint32_t beforeSeq, tt::std::vector<MeshMessage>& page, bool& hasOlder) {
+    // One more than a page tells whether there are older messages
+    page.resize(PAGE_SIZE + 1);
+    size_t count = 0;
+    if (mesh_conversation_get(getPeer(ctx), ctx->channel, beforeSeq, page.data(), page.size(), &count) != ERROR_NONE) {
+        page.clear();
+        return false;
+    }
+    hasOlder = count > PAGE_SIZE;
+    page.resize(hasOlder ? PAGE_SIZE : count);
+    return true;
 }
 
 /** Queries the service, so it's called without the LVGL lock */
 void loadMessages(Context* ctx) {
-    tt::std::vector<MeshMessage> history(MESSAGE_LIMIT);
-    size_t count = 0;
-    if (mesh_conversation_get(getPeer(ctx), ctx->channel, 0, history.data(), MESSAGE_LIMIT, &count) != ERROR_NONE) {
+    tt::std::vector<MeshMessage> page;
+    bool hasOlder = false;
+    if (!readPage(ctx, 0, page, hasOlder)) {
         return;
     }
-    // History is newest first
-    for (size_t i = count; i > 0; i--) {
-        ctx->messages.push_back(history[i - 1]);
+    lvgl_lock();
+    ctx->hasOlder = hasOlder;
+    for (auto iterator = page.rbegin(); iterator != page.rend(); ++iterator) {
+        ctx->messages.push_back(*iterator);
     }
+    lvgl_unlock();
+}
+
+/** Adds the page of messages before the oldest one that is shown, and keeps the shown messages in place */
+void loadOlderMessages(Context* ctx) {
+    if (!ctx->hasOlder || ctx->messages.empty()) {
+        return;
+    }
+    tt::std::vector<MeshMessage> page;
+    bool hasOlder = false;
+    if (!readPage(ctx, ctx->messages.front().seq, page, hasOlder)) {
+        return;
+    }
+    lvgl_lock();
+    ctx->hasOlder = hasOlder;
+    ctx->messageLimit += page.size();
+    for (const auto& message : page) {
+        ctx->messages.push_front(message);
+    }
+    if (ctx->list != nullptr) {
+        // The message that was the oldest one stays where it is on the screen
+        auto* anchor = lv_obj_get_child(ctx->list, ctx->loadOlderButton != nullptr ? 1 : 0);
+        lv_obj_update_layout(ctx->list);
+        const int32_t anchorY = (anchor != nullptr) ? lv_obj_get_y(anchor) : 0;
+        const int32_t scrollY = lv_obj_get_scroll_y(ctx->list);
+        if (!hasOlder && ctx->loadOlderButton != nullptr) {
+            lv_obj_delete(ctx->loadOlderButton);
+            ctx->loadOlderButton = nullptr;
+        }
+        const int32_t firstIndex = ctx->loadOlderButton != nullptr ? 1 : 0;
+        // The page is newest first, so every item goes above the previous one
+        for (const auto& message : page) {
+            lv_obj_move_to_index(createMessageItem(ctx, message), firstIndex);
+        }
+        if (anchor != nullptr) {
+            lv_obj_update_layout(ctx->list);
+            lv_obj_scroll_to_y(ctx->list, scrollY + lv_obj_get_y(anchor) - anchorY, LV_ANIM_OFF);
+        }
+    }
+    lvgl_unlock();
 }
 
 void onMessage(Context* ctx, uint32_t seq) {
@@ -371,18 +474,26 @@ void onMessage(Context* ctx, uint32_t seq) {
     if (mesh_message_get(seq, &message) != ERROR_NONE || !belongsToConversation(ctx, message)) {
         return;
     }
-    ctx->messages.push_back(message);
-    const bool trimmed = ctx->messages.size() > MESSAGE_LIMIT;
-    const uint32_t trimmedSeq = trimmed ? ctx->messages.front().seq : 0;
-    if (trimmed) {
-        ctx->messages.pop_front();
-    }
-
     lvgl_lock();
-    ctx->details.erase(trimmedSeq);
+    ctx->messages.push_back(message);
+    lvgl_unlock();
+    // It is shown right away, so it isn't unread
+    if (!message.outgoing) {
+        mesh_mark_read(getPeer(ctx), ctx->channel);
+    }
+    lvgl_lock();
+    const bool trimmed = ctx->messages.size() > ctx->messageLimit;
+    if (trimmed) {
+        ctx->details.erase(ctx->messages.front().seq);
+        ctx->messages.pop_front();
+        ctx->hasOlder = true;
+    }
     if (ctx->list != nullptr) {
         if (trimmed) {
-            lv_obj_delete(lv_obj_get_child(ctx->list, 0));
+            lv_obj_delete(lv_obj_get_child(ctx->list, ctx->loadOlderButton != nullptr ? 1 : 0));
+            if (ctx->loadOlderButton == nullptr) {
+                createLoadOlderButton(ctx);
+            }
         }
         createMessageItem(ctx, message);
         scrollToNewest(ctx);
@@ -440,28 +551,122 @@ bool getChannel(const Context* ctx, MeshChannel* channel) {
 }
 
 void showChannelKey(Context* ctx) {
-    if (ctx->messageDialogId != 0) {
-        return;
-    }
     MeshChannel channel;
     if (!getChannel(ctx, &channel) || channel.key_length == 0) {
-        ctx->messageDialogId = alertdialog::start(ctx->appInstanceId, tr("Channel key"), tr("The key isn't available."));
+        dialog::alert(ctx->appInstanceId, tr("Channel key"), tr("The key isn't available."));
         return;
     }
     MeshAddress key {};
     memcpy(key.bytes, channel.key, channel.key_length);
     key.length = channel.key_length;
     const ::std::string text = addressToHex(key);
-    ctx->messageDialogId = alertdialog::start(ctx->appInstanceId, tr("Channel key"), text.c_str());
+    dialog::alert(ctx->appInstanceId, tr("Channel key"), text);
+}
+
+/** Shows a confirmation. Its result is handled by the app's task, as it removes things from the mesh. */
+void startConfirmation(Context* ctx, Context::Confirm kind, const char* title, const char* message, const char* confirmLabel) {
+    ctx->confirmKind = kind;
+    dialog::alert(ctx->appInstanceId, title, message, { confirmLabel, tr("Cancel") }, [](int32_t button, void* userData) {
+        auto* ctx = static_cast<Context*>(userData);
+        ctx->confirmResult = button;
+        task_event_group_signal(ctx->eventGroup, ctx->confirmBit);
+    }, ctx);
 }
 
 void startRemoveDialog(Context* ctx) {
-    if (ctx->removeDialogId != 0) {
-        return;
-    }
     const char* title = ctx->isContact ? tr("Remove contact") : tr("Leave channel");
     const char* message = ctx->isContact ? tr("The messages are kept.") : tr("The messages are kept, but new messages in this channel aren't received anymore.");
-    ctx->removeDialogId = alertdialog::start(ctx->appInstanceId, title, message, { tr("Remove"), tr("Cancel") });
+    startConfirmation(ctx, Context::Confirm::Remove, title, message, tr("Remove"));
+}
+
+void startDeleteHistoryDialog(Context* ctx) {
+    startConfirmation(ctx, Context::Confirm::DeleteHistory, tr("Delete message history"), tr("All messages of this conversation are deleted."), tr("Delete"));
+}
+
+void onDeleteHistoryResult(Context* ctx, int32_t result) {
+    if (result != 0) {
+        return;
+    }
+    const error_t error = mesh_delete_conversation(getPeer(ctx), ctx->channel);
+    if (error != ERROR_NONE) {
+        LOG_E(TAG, "Failed to delete the history: %s", error_to_string(error));
+        dialog::alert(ctx->appInstanceId, tr("Couldn't delete"), error == ERROR_INVALID_STATE ? tr("Turn mesh on to delete the messages.") : error_to_string(error));
+        return;
+    }
+    lvgl_lock();
+    ctx->messages.clear();
+    ctx->details.clear();
+    ctx->hasOlder = false;
+    ctx->messageLimit = PAGE_SIZE;
+    if (ctx->list != nullptr) {
+        showMessages(ctx);
+    }
+    lvgl_unlock();
+}
+
+/** The order of these matches the options of the selection dialog, see startMenu() */
+enum class MenuItem { Details, ChannelKey, Notifications, DeleteHistory, Remove };
+
+void startSelection(Context* ctx, Context::SelectKind kind, const char* title, const ::std::vector<::std::string>& items) {
+    ctx->selectKind = kind;
+    dialog::selection(ctx->appInstanceId, title, items, [](int32_t selected, void* userData) {
+        auto* ctx = static_cast<Context*>(userData);
+        ctx->selectResult = selected;
+        task_event_group_signal(ctx->eventGroup, ctx->selectResultBit);
+    }, ctx);
+}
+
+void startMenu(Context* ctx) {
+    ctx->menuItems.clear();
+    ::std::vector<::std::string> items;
+    if (ctx->isContact) {
+        ctx->menuItems.push_back(static_cast<int>(MenuItem::Details));
+        items.emplace_back(tr("Details"));
+    } else if (ctx->isPrivateChannel) {
+        ctx->menuItems.push_back(static_cast<int>(MenuItem::ChannelKey));
+        items.emplace_back(tr("Channel key"));
+    }
+    ctx->menuItems.push_back(static_cast<int>(MenuItem::Notifications));
+    items.emplace_back(tr("Notifications"));
+    ctx->menuItems.push_back(static_cast<int>(MenuItem::DeleteHistory));
+    items.emplace_back(tr("Delete message history"));
+    ctx->menuItems.push_back(static_cast<int>(MenuItem::Remove));
+    items.emplace_back(ctx->isContact ? tr("Remove contact") : tr("Leave channel"));
+    startSelection(ctx, Context::SelectKind::Menu, ctx->title.c_str(), items);
+}
+
+void onMenuSelected(Context* ctx, int32_t selected) {
+    if (selected < 0 || selected >= static_cast<int32_t>(ctx->menuItems.size())) {
+        return;
+    }
+    switch (static_cast<MenuItem>(ctx->menuItems[selected])) {
+        case MenuItem::Details: {
+            const ::std::string address = addressToHex(ctx->peer);
+            const char* argv[] = { address.c_str() };
+            startApp(CONTACT_DETAILS_APP_ID, 1, argv);
+            break;
+        }
+        case MenuItem::ChannelKey:
+            showChannelKey(ctx);
+            break;
+        case MenuItem::Notifications:
+            {
+                // The option that is selected now says so
+                const bool all = mesh_get_conversation_notifications(getPeer(ctx), ctx->channel);
+                const ::std::string current = ::std::string(" (") + tr("current") + ")";
+                startSelection(ctx, Context::SelectKind::Notifications, tr("Notifications"), {
+                    ::std::string(tr("All messages")) + (all ? current : ""),
+                    ::std::string(tr("None")) + (all ? "" : current)
+                });
+            }
+            break;
+        case MenuItem::DeleteHistory:
+            startDeleteHistoryDialog(ctx);
+            break;
+        case MenuItem::Remove:
+            startRemoveDialog(ctx);
+            break;
+    }
 }
 
 /** @return true when the conversation is gone and the app can close */
@@ -473,7 +678,7 @@ bool onRemoveResult(Context* ctx, int32_t result) {
     if (error != ERROR_NONE && error != ERROR_NOT_FOUND) {
         LOG_E(TAG, "Failed to remove: %s", error_to_string(error));
         const char* reason = (error == ERROR_INVALID_ARGUMENT) ? tr("This channel can't be left.") : error_to_string(error);
-        ctx->messageDialogId = alertdialog::start(ctx->appInstanceId, tr("Couldn't remove"), reason);
+        dialog::alert(ctx->appInstanceId, tr("Couldn't remove"), reason);
         return false;
     }
     return true;
@@ -500,8 +705,10 @@ int32_t appMain(int argc, char* argv[]) {
     TaskEventGroup eventGroup {};
     task_event_group_construct(&eventGroup);
     ctx.eventGroup = &eventGroup;
-    check(task_event_group_claim_bit(&eventGroup, &ctx.removeBit) == ERROR_NONE);
-    check(task_event_group_claim_bit(&eventGroup, &ctx.infoBit) == ERROR_NONE);
+    check(task_event_group_claim_bit(&eventGroup, &ctx.menuBit) == ERROR_NONE);
+    check(task_event_group_claim_bit(&eventGroup, &ctx.loadOlderBit) == ERROR_NONE);
+    check(task_event_group_claim_bit(&eventGroup, &ctx.confirmBit) == ERROR_NONE);
+    check(task_event_group_claim_bit(&eventGroup, &ctx.selectResultBit) == ERROR_NONE);
 
     AppEventSubscription appEvents {};
     check(app_event_subscribe(&appEvents, &eventGroup) == ERROR_NONE);
@@ -511,14 +718,11 @@ int32_t appMain(int argc, char* argv[]) {
     // The window shows up first, and the history follows
     WindowId window = window_manager_create_ext(ctx.appInstanceId, createWidgets, destroyWidgets, &ctx);
     loadMessages(&ctx);
+    mesh_mark_read(getPeer(&ctx), ctx.channel);
     lvgl_lock();
     if (ctx.list != nullptr) {
         // The window may have been rebuilt from the messages meanwhile
-        lv_obj_clean(ctx.list);
-        for (const auto& message : ctx.messages) {
-            createMessageItem(&ctx, message);
-        }
-        scrollToNewest(&ctx);
+        showMessages(&ctx);
     }
     lvgl_unlock();
 
@@ -527,11 +731,29 @@ int32_t appMain(int argc, char* argv[]) {
         uint32_t flags = 0;
         task_event_group_wait_any(&eventGroup, &flags, portMAX_DELAY);
 
-        if (flags & ctx.removeBit) {
-            startRemoveDialog(&ctx);
+        if (flags & ctx.menuBit) {
+            startMenu(&ctx);
         }
-        if (flags & ctx.infoBit) {
-            showChannelKey(&ctx);
+        if (flags & ctx.loadOlderBit) {
+            loadOlderMessages(&ctx);
+        }
+        if (flags & ctx.selectResultBit) {
+            if (ctx.selectKind == Context::SelectKind::Menu) {
+                onMenuSelected(&ctx, ctx.selectResult);
+            } else if (ctx.selectResult == 0 || ctx.selectResult == 1) {
+                // The first option is all messages, the second one is none. Other results mean that it was dismissed.
+                const error_t error = mesh_set_conversation_notifications(getPeer(&ctx), ctx.channel, ctx.selectResult == 0);
+                if (error != ERROR_NONE) {
+                    LOG_E(TAG, "Failed to set the notifications: %s", error_to_string(error));
+                }
+            }
+        }
+        if (flags & ctx.confirmBit) {
+            if (ctx.confirmKind == Context::Confirm::Remove) {
+                shouldClose |= onRemoveResult(&ctx, ctx.confirmResult);
+            } else {
+                onDeleteHistoryResult(&ctx, ctx.confirmResult);
+            }
         }
 
         MeshEvent meshEvent {};
@@ -558,15 +780,6 @@ int32_t appMain(int argc, char* argv[]) {
             if (event.type == APP_EVENT_CLOSE) {
                 shouldClose = true;
                 break;
-            }
-            if (event.type == APP_EVENT_RESULT) {
-                if (event.result.launch_id == ctx.removeDialogId) {
-                    ctx.removeDialogId = 0;
-                    shouldClose |= onRemoveResult(&ctx, event.result.result);
-                } else if (event.result.launch_id == ctx.messageDialogId) {
-                    ctx.messageDialogId = 0;
-                }
-                app_manager_stop(event.result.launch_id);
             }
         }
     }

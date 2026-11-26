@@ -36,16 +36,23 @@ private:
         /** Channel index, meaningful for messages without a peer */
         uint8_t channel;
         /** Hash of the peer address, 0 for channel messages */
-        uint32_t peerHash;
+        uint64_t peerHash;
+        /** Position of the backend id in backends, which the index can't tell otherwise without reading the message */
+        uint8_t backend;
     };
 
     static constexpr uint32_t PENDING = UINT32_MAX;
+    /** An id that is in no entry: the backend is unknown, or the table is full */
+    static constexpr uint8_t NO_BACKEND = UINT8_MAX;
 
     Limits limits;
     tt::std::string directory;
     uint8_t* buffer = nullptr;
+    bool opened = false;
     size_t bufferUsed = 0;
     tt::std::vector<IndexEntry> index;
+    /** The distinct backend ids in the index, so conversations are told apart exactly without reading messages */
+    tt::std::vector<tt::std::string> backends;
     tt::std::vector<uint32_t> segments;
     uint32_t currentSegmentSize = 0;
     uint32_t nextSeq = 1;
@@ -54,13 +61,19 @@ private:
     tt::std::string getSegmentPath(uint32_t segment) const;
     /** @return the end offset of the last valid record */
     uint32_t scanSegment(uint32_t segment);
-    static IndexEntry makeIndexEntry(const MeshMessage& message, uint32_t segment, uint32_t offset);
+    /** Same as scanSegment(), record by record, for when there is no memory to read the segment at once */
+    uint32_t scanSegmentStreaming(uint32_t segment);
+    uint8_t internBackend(const char* backend);
+    uint8_t findBackend(const char* backend) const;
+    IndexEntry makeIndexEntry(const MeshMessage& message, uint32_t segment, uint32_t offset);
     void applyRecord(uint8_t type, const uint8_t* payload, size_t length, uint32_t segment, uint32_t offset);
     error_t appendRecord(uint8_t type, const uint8_t* payload, size_t length, uint32_t seq);
     IndexEntry* findEntry(uint32_t seq);
     const IndexEntry* findEntry(uint32_t seq) const;
     error_t readEntry(const IndexEntry& entry, MeshMessage* message) const;
     void enforceBudget();
+    /** Removes the messages of the conversation from the index. The index decides, so no message is read. */
+    void eraseConversation(const char* backend, const MeshAddress* peer, uint8_t channel, uint32_t lastSeq);
 
 public:
     explicit MeshStore(const Limits& limits = DEFAULT_LIMITS);
@@ -82,7 +95,8 @@ public:
 
     error_t get(uint32_t seq, MeshMessage* message) const;
 
-    bool isOpen() const { return buffer != nullptr; }
+    /** False while open() is still reading the segments, so other threads never see a half built index */
+    bool isOpen() const { return opened; }
 
     /** Oldest first: the messages with a seq above @a afterSeq */
     size_t getAfter(uint32_t afterSeq, MeshMessage* messages, size_t maxCount) const;
@@ -96,6 +110,12 @@ public:
      */
     size_t getConversation(const char* backend, const MeshAddress* peer, uint8_t channel, uint32_t beforeSeq, MeshMessage* messages, size_t maxCount) const;
 
+    /**
+     * Delete the messages of one conversation of @a backend, see getConversation(). The deletion is recorded in the log.
+     * The text stays in the segment files until the oldest segments are deleted.
+     */
+    error_t removeConversation(const char* backend, const MeshAddress* peer, uint8_t channel);
+
     /** Sequence numbers of outgoing messages of @a backend in the given delivery state, oldest first */
     tt::std::vector<uint32_t> findOutgoing(const char* backend, enum MeshDeliveryState delivery) const;
 
@@ -106,4 +126,18 @@ public:
     void flushIfNeeded(uint64_t nowMs, uint64_t maxAgeMs);
 
     size_t getMessageCount() const { return index.size(); }
+
+    /** The sequence number of the newest message, 0 when there is none. Sequence numbers are per store. */
+    uint32_t getLastSeq() const { return nextSeq - 1; }
+
+    /** Hash of a peer address, 0 for none, as the index keeps it */
+    static uint64_t hashPeerAddress(const MeshAddress* peer);
+
+    size_t countDelivery(enum MeshDeliveryState delivery) const {
+        size_t count = 0;
+        for (const auto& entry : index) {
+            count += entry.delivery == delivery ? 1 : 0;
+        }
+        return count;
+    }
 };

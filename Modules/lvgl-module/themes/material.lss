@@ -42,6 +42,11 @@
 @widget flex_list_text: lvgl_list_text_class;
 @widget flex_list_button: lvgl_list_button_class;
 @widget text_button: lvgl_text_button_class;
+@widget pathbar_button: lvgl_pathbar_button_class;
+@widget tabs: lvgl_tabs_class;
+@widget tabs_tab: lvgl_tabs_tab_class;
+@widget statusline: lvgl_statusline_class;
+@widget statusline_dot: lvgl_statusline_dot_class;
 
 // ============================================================
 // 1. Base tokens
@@ -165,10 +170,12 @@
 
 // Focus indicator
 @focus-color: @color-secondary;
-@focus-width: ((1) + ((3dp) - (1)) * $size / 100);
+// The width of the selection outline of everything that can be selected: the launcher, the system bars and the widgets
+@selection-width: if($size / 40 == 0, 1dp, 2dp);
+@focus-width: @selection-width;
 @focus-offset: ((1) + ((2dp) - (1)) * $size / 100);
 // Drawn inside the widget, for widgets with little room around them (icon buttons)
-@focus-inset-width: ((1) + ((2dp) - (1)) * $size / 100);
+@focus-inset-width: @selection-width;
 @edit-color: @color-primary;
 
 // State layers: the state color blended over the container color
@@ -260,6 +267,10 @@
 @text-button-label-color: @color-primary;
 @text-button-pressed-container-color: @color-primary;
 @text-button-pad-hor: ((2) + ((@space-3) - (2)) * $size / 100);
+
+// Path bar button (Files): an outlined button with less padding to fit the toolbar
+@pathbar-button-pad-hor: ((2) + ((@space-3) - (2)) * $size / 100);
+@pathbar-button-pad-ver: (@button-pad-ver * 3 / 4);
 
 // Icon button (dialog and window header buttons)
 @icon-button-color: @color-on-surface;
@@ -400,7 +411,7 @@
 @list-divider-width: @density-border;
 @list-subheader-text-color: @color-on-surface-variant;
 
-// Tabs: the tab bar is a Material 3 navigation bar with a pill-shaped active indicator
+// Tabs: the tabs are a Material 3 navigation bar with a pill-shaped active indicator
 @tabs-color: @card-color;
 @tabs-pad: ((2) + ((@space-1) - (2)) * $spacing / 100);
 @tabs-gap: ((2) + ((@space-1) - (2)) * $spacing / 100);
@@ -410,6 +421,26 @@
 @tab-selected-color: @color-secondary-container;
 @tab-selected-label-color: @color-on-secondary-container;
 @tab-page-pad: @density-container-pad;
+
+// Statusline (lvgl_statusline_create): one line of small text with a dot that shows the level of the status
+@statusline-text-color: @color-on-surface-variant;
+@statusline-ok-color: if($isDark, lighten(green, 2), darken(green, 1));
+@statusline-warning-color: if($isDark, lighten(orange, 2), darken(orange, 1));
+@statusline-error-color: @color-error;
+@statusline-dot-size: ((5) + ((7dp) - (5)) * $size / 100);
+@statusline-pad-hor: ((4) + ((@space-3) - (4)) * $spacing / 100);
+@statusline-pad-ver: 4dp + ((1) + ((@space-1) - (1)) * $spacing / 100);
+@statusline-gap: ((3) + ((6dp) - (3)) * $spacing / 100);
+
+// Tabs (lvgl_tabs_create): Material 3 primary tabs, the selected tab has an indicator above the divider
+@tabs-divider-color: @color-outline-variant;
+@tabs-label-color: @color-on-surface-variant;
+@tabs-selected-label-color: @color-primary;
+@tabs-indicator-color: @color-primary;
+@tabs-indicator-width: 3dp;
+@tabs-pad-hor: ((3) + ((@space-4) - (3)) * $spacing / 100);
+@tabs-pad-ver: ((4) + ((@space-3) - (4)) * $spacing / 100);
+@tabs-icon-gap: ((2) + ((@space-1) - (2)) * $spacing / 100);
 
 // Dialog (message box)
 @dialog-color: @color-surface-container-high;
@@ -724,6 +755,30 @@ text_button_margin {
     marginAll: @focus-width + @focus-offset;
 }
 
+pathbar_button {
+    bgOpa: transp;
+    textColor: @text-button-label-color;
+    borderColor: @color-outline;
+    borderWidth: @density-border;
+    radius: @button-shape;
+    padHor: @pathbar-button-pad-hor;
+    padVer: @pathbar-button-pad-ver;
+    padGap: @button-gap;
+    // Room for the focus ring, which the parent would clip
+    marginAll: @focus-width + @focus-offset;
+}
+
+pathbar_button_pressed {
+    bgColor: @text-button-pressed-container-color;
+    bgOpa: @opacity-state-pressed;
+}
+
+// Disabled is the current directory, shown as text
+pathbar_button_disabled {
+    borderWidth: 0;
+    textColor: @color-on-surface;
+}
+
 icon_button {
     bgOpa: transp;
     textColor: @icon-button-color;
@@ -949,6 +1004,9 @@ field {
 field_focused {
     borderColor: @field-focused-border-color;
     borderWidth: @field-focused-border-width;
+    // The padding gives back what the thicker border takes, so the content area of the field keeps its size
+    padHor: ((@field-pad-hor) - ((@field-focused-border-width) - (@field-border-width)));
+    padVer: ((@field-pad-ver) - ((@field-focused-border-width) - (@field-border-width)));
 }
 
 field_placeholder {
@@ -1082,7 +1140,7 @@ list_subheader {
     padBottom: @list-pad;
 }
 
-tabs {
+tabview_tabs {
     bgColor: @tabs-color;
     bgOpa: cover;
     borderWidth: 0;
@@ -1091,21 +1149,76 @@ tabs {
     padGap: @tabs-gap;
 }
 
-tab {
+tabview_tab {
     bgOpa: transp;
     textColor: @tab-label-color;
     radius: @tab-shape;
     padAll: @tab-pad;
 }
 
-tab_selected {
+tabview_tab_selected {
     bgColor: @tab-selected-color;
     bgOpa: cover;
     textColor: @tab-selected-label-color;
 }
 
-tab_page {
+tabview_page {
     padAll: @tab-page-pad;
+}
+
+statusline {
+    bgOpa: transp;
+    textColor: @statusline-text-color;
+    padHor: @statusline-pad-hor;
+    padVer: @statusline-pad-ver;
+    padGap: @statusline-gap;
+}
+
+statusline_dot {
+    width: @statusline-dot-size;
+    height: @statusline-dot-size;
+    radius: circle;
+    bgColor: @statusline-ok-color;
+    bgOpa: cover;
+    borderWidth: 0;
+}
+
+statusline_dot_warning {
+    bgColor: @statusline-warning-color;
+}
+
+statusline_dot_error {
+    bgColor: @statusline-error-color;
+}
+
+tabs {
+    bgOpa: transp;
+    borderSide: bottom;
+    borderWidth: @density-border;
+    borderColor: @tabs-divider-color;
+    radius: 0;
+    padAll: 0;
+    padGap: 0;
+}
+
+// Every tab has the indicator's border, so the label doesn't move when the tab is selected
+tabs_tab {
+    bgOpa: transp;
+    textColor: @tabs-label-color;
+    radius: 0;
+    padHor: @tabs-pad-hor;
+    padVer: @tabs-pad-ver;
+    // Between the icon and the label
+    padGap: @tabs-icon-gap;
+    borderSide: bottom;
+    borderWidth: @tabs-indicator-width;
+    borderOpa: transp;
+}
+
+tabs_tab_selected {
+    textColor: @tabs-selected-label-color;
+    borderColor: @tabs-indicator-color;
+    borderOpa: cover;
 }
 
 dialog {
@@ -1326,11 +1439,11 @@ apply(tabview > obj[1]) {
 }
 
 apply(tabview > obj[0]) {
-    tabs: default;
+    tabview_tabs: default;
 }
 
 apply(tabview > * > obj) {
-    tab_page: default;
+    tabview_page: default;
     scrollbar: part.scrollbar;
     scrollbar_scrolled: part.scrollbar, state.scrolled;
 }
@@ -1358,11 +1471,11 @@ apply(obj) {
 // Buttons
 
 apply(tabview > *[0] > button) {
-    tab: default;
+    tabview_tab: default;
     transition_exit: default;
     state_pressed: state.pressed;
     transition_enter: state.pressed;
-    tab_selected: state.checked;
+    tabview_tab_selected: state.checked;
     focus_ring: state.focusKey;
     edit_ring: state.edited;
 }
@@ -1475,6 +1588,15 @@ apply(text_button) {
     disabled: state.disabled;
 }
 
+apply(pathbar_button) {
+    pathbar_button: default;
+    transition_exit: default;
+    pathbar_button_pressed: state.pressed;
+    transition_enter: state.pressed;
+    focus_ring: state.focusKey;
+    pathbar_button_disabled: state.disabled;
+}
+
 apply(msgbox_footer_button) {
     text_button: default;
     transition_exit: default;
@@ -1558,6 +1680,31 @@ apply(image) {
     focus_ring_inset: state.focusKey;
 }
 
+apply(statusline) {
+    statusline: default;
+}
+
+apply(statusline_dot) {
+    statusline_dot: default;
+    statusline_dot_warning: state.user1;
+    statusline_dot_error: state.user2;
+}
+
+apply(tabs) {
+    tabs: default;
+}
+
+apply(tabs_tab) {
+    tabs_tab: default;
+    transition_exit: default;
+    state_pressed: state.pressed;
+    transition_enter: state.pressed;
+    tabs_tab_selected: state.checked;
+    focus_ring_inset: state.focusKey;
+    edit_ring_inset: state.edited;
+    disabled: state.disabled;
+}
+
 apply(chip) {
     chip: default;
     transition_exit: default;
@@ -1571,6 +1718,8 @@ apply(chip) {
 
 apply(card) {
     card: default;
+    // A card that is selected, e.g. a launcher tile, shows the selection outline of the theme
+    focus_ring: state.focusKey;
     scrollbar: part.scrollbar;
 }
 

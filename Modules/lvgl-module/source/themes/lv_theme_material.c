@@ -25,6 +25,11 @@ extern const lv_obj_class_t lvgl_list_class;
 extern const lv_obj_class_t lvgl_list_text_class;
 extern const lv_obj_class_t lvgl_list_button_class;
 extern const lv_obj_class_t lvgl_text_button_class;
+extern const lv_obj_class_t lvgl_pathbar_button_class;
+extern const lv_obj_class_t lvgl_tabs_class;
+extern const lv_obj_class_t lvgl_tabs_tab_class;
+extern const lv_obj_class_t lvgl_statusline_class;
+extern const lv_obj_class_t lvgl_statusline_dot_class;
 
 #define NEUTRAL_4 lv_color_hex(0x0E0E0E)
 #define NEUTRAL_6 lv_color_hex(0x131313)
@@ -115,9 +120,10 @@ extern const lv_obj_class_t lvgl_text_button_class;
 #define DENSITY_KEY_GAP (2 + (((SPACE_1 - 2) * theme->config.spacing) / 100))
 #define DENSITY_BORDER (LV_DPX_CALC(theme->disp_dpi, 1))
 #define FOCUS_COLOR COLOR_SECONDARY
-#define FOCUS_WIDTH (1 + (((LV_DPX_CALC(theme->disp_dpi, 3) - 1) * theme->config.size) / 100))
+#define SELECTION_WIDTH ((theme->config.size / 40) == 0 ? LV_DPX_CALC(theme->disp_dpi, 1) : LV_DPX_CALC(theme->disp_dpi, 2))
+#define FOCUS_WIDTH SELECTION_WIDTH
 #define FOCUS_OFFSET (1 + (((LV_DPX_CALC(theme->disp_dpi, 2) - 1) * theme->config.size) / 100))
-#define FOCUS_INSET_WIDTH (1 + (((LV_DPX_CALC(theme->disp_dpi, 2) - 1) * theme->config.size) / 100))
+#define FOCUS_INSET_WIDTH SELECTION_WIDTH
 #define EDIT_COLOR COLOR_PRIMARY
 #define STATE_PRESSED_ON_PRIMARY (lv_color_mix(COLOR_ON_PRIMARY, COLOR_PRIMARY, OPACITY_STATE_PRESSED))
 #define STATE_PRESSED_ON_SECONDARY (lv_color_mix(COLOR_ON_SECONDARY, COLOR_SECONDARY, OPACITY_STATE_PRESSED))
@@ -181,6 +187,8 @@ extern const lv_obj_class_t lvgl_text_button_class;
 #define TEXT_BUTTON_LABEL_COLOR COLOR_PRIMARY
 #define TEXT_BUTTON_PRESSED_CONTAINER_COLOR COLOR_PRIMARY
 #define TEXT_BUTTON_PAD_HOR (2 + (((SPACE_3 - 2) * theme->config.size) / 100))
+#define PATHBAR_BUTTON_PAD_HOR (2 + (((SPACE_3 - 2) * theme->config.size) / 100))
+#define PATHBAR_BUTTON_PAD_VER ((BUTTON_PAD_VER * 3) / 4)
 #define ICON_BUTTON_COLOR COLOR_ON_SURFACE
 #define ICON_BUTTON_CONTAINER_SHAPE (CORNER_COMPACT + (((CORNER_LARGE - CORNER_COMPACT) * theme->config.size) / 100))
 #define ICON_BUTTON_FILLED_COLOR COLOR_PRIMARY
@@ -297,6 +305,22 @@ extern const lv_obj_class_t lvgl_text_button_class;
 #define TAB_SELECTED_COLOR COLOR_SECONDARY_CONTAINER
 #define TAB_SELECTED_LABEL_COLOR COLOR_ON_SECONDARY_CONTAINER
 #define TAB_PAGE_PAD DENSITY_CONTAINER_PAD
+#define STATUSLINE_TEXT_COLOR COLOR_ON_SURFACE_VARIANT
+#define STATUSLINE_OK_COLOR (theme->config.is_dark ? lv_palette_lighten(LV_PALETTE_GREEN, 2) : lv_palette_darken(LV_PALETTE_GREEN, 1))
+#define STATUSLINE_WARNING_COLOR (theme->config.is_dark ? lv_palette_lighten(LV_PALETTE_ORANGE, 2) : lv_palette_darken(LV_PALETTE_ORANGE, 1))
+#define STATUSLINE_ERROR_COLOR COLOR_ERROR
+#define STATUSLINE_DOT_SIZE (5 + (((LV_DPX_CALC(theme->disp_dpi, 7) - 5) * theme->config.size) / 100))
+#define STATUSLINE_PAD_HOR (4 + (((SPACE_3 - 4) * theme->config.spacing) / 100))
+#define STATUSLINE_PAD_VER (LV_DPX_CALC(theme->disp_dpi, 4) + (1 + (((SPACE_1 - 1) * theme->config.spacing) / 100)))
+#define STATUSLINE_GAP (3 + (((LV_DPX_CALC(theme->disp_dpi, 6) - 3) * theme->config.spacing) / 100))
+#define TABS_DIVIDER_COLOR COLOR_OUTLINE_VARIANT
+#define TABS_LABEL_COLOR COLOR_ON_SURFACE_VARIANT
+#define TABS_SELECTED_LABEL_COLOR COLOR_PRIMARY
+#define TABS_INDICATOR_COLOR COLOR_PRIMARY
+#define TABS_INDICATOR_WIDTH (LV_DPX_CALC(theme->disp_dpi, 3))
+#define TABS_PAD_HOR (3 + (((SPACE_4 - 3) * theme->config.spacing) / 100))
+#define TABS_PAD_VER (4 + (((SPACE_3 - 4) * theme->config.spacing) / 100))
+#define TABS_ICON_GAP (2 + (((SPACE_1 - 2) * theme->config.spacing) / 100))
 #define DIALOG_COLOR COLOR_SURFACE_CONTAINER_HIGH
 #define DIALOG_TEXT_COLOR COLOR_ON_SURFACE_VARIANT
 #define DIALOG_TITLE_COLOR COLOR_ON_SURFACE
@@ -388,6 +412,9 @@ typedef struct {
     lv_style_t text_button;
     lv_style_t text_button_pressed;
     lv_style_t text_button_margin;
+    lv_style_t pathbar_button;
+    lv_style_t pathbar_button_pressed;
+    lv_style_t pathbar_button_disabled;
     lv_style_t icon_button;
     lv_style_t icon_button_selected;
     lv_style_t icon_button_filled;
@@ -515,17 +542,24 @@ typedef struct {
     lv_style_t list_item_selected;
     lv_style_t list_subheader;
 #if LV_USE_TABVIEW
-    lv_style_t tabs;
+    lv_style_t tabview_tabs;
 #endif
 #if LV_USE_BUTTON && LV_USE_TABVIEW
-    lv_style_t tab;
+    lv_style_t tabview_tab;
 #endif
 #if LV_USE_BUTTON && LV_USE_TABVIEW
-    lv_style_t tab_selected;
+    lv_style_t tabview_tab_selected;
 #endif
 #if LV_USE_TABVIEW
-    lv_style_t tab_page;
+    lv_style_t tabview_page;
 #endif
+    lv_style_t statusline;
+    lv_style_t statusline_dot;
+    lv_style_t statusline_dot_warning;
+    lv_style_t statusline_dot_error;
+    lv_style_t tabs;
+    lv_style_t tabs_tab;
+    lv_style_t tabs_tab_selected;
 #if LV_USE_MSGBOX
     lv_style_t dialog;
 #endif
@@ -900,6 +934,25 @@ static void style_init(my_theme_t * theme)
     style_init_reset(&theme->styles.text_button_margin);
     lv_style_set_margin_all(&theme->styles.text_button_margin, FOCUS_WIDTH + FOCUS_OFFSET);
 
+    style_init_reset(&theme->styles.pathbar_button);
+    lv_style_set_bg_opa(&theme->styles.pathbar_button, LV_OPA_TRANSP);
+    lv_style_set_text_color(&theme->styles.pathbar_button, TEXT_BUTTON_LABEL_COLOR);
+    lv_style_set_border_color(&theme->styles.pathbar_button, COLOR_OUTLINE);
+    lv_style_set_border_width(&theme->styles.pathbar_button, DENSITY_BORDER);
+    lv_style_set_radius(&theme->styles.pathbar_button, BUTTON_SHAPE);
+    lv_style_set_pad_hor(&theme->styles.pathbar_button, PATHBAR_BUTTON_PAD_HOR);
+    lv_style_set_pad_ver(&theme->styles.pathbar_button, PATHBAR_BUTTON_PAD_VER);
+    lv_style_set_pad_gap(&theme->styles.pathbar_button, BUTTON_GAP);
+    lv_style_set_margin_all(&theme->styles.pathbar_button, FOCUS_WIDTH + FOCUS_OFFSET);
+
+    style_init_reset(&theme->styles.pathbar_button_pressed);
+    lv_style_set_bg_color(&theme->styles.pathbar_button_pressed, TEXT_BUTTON_PRESSED_CONTAINER_COLOR);
+    lv_style_set_bg_opa(&theme->styles.pathbar_button_pressed, OPACITY_STATE_PRESSED);
+
+    style_init_reset(&theme->styles.pathbar_button_disabled);
+    lv_style_set_border_width(&theme->styles.pathbar_button_disabled, 0);
+    lv_style_set_text_color(&theme->styles.pathbar_button_disabled, COLOR_ON_SURFACE);
+
     style_init_reset(&theme->styles.icon_button);
     lv_style_set_bg_opa(&theme->styles.icon_button, LV_OPA_TRANSP);
     lv_style_set_text_color(&theme->styles.icon_button, ICON_BUTTON_COLOR);
@@ -1131,6 +1184,8 @@ static void style_init(my_theme_t * theme)
     style_init_reset(&theme->styles.field_focused);
     lv_style_set_border_color(&theme->styles.field_focused, FIELD_FOCUSED_BORDER_COLOR);
     lv_style_set_border_width(&theme->styles.field_focused, FIELD_FOCUSED_BORDER_WIDTH);
+    lv_style_set_pad_hor(&theme->styles.field_focused, FIELD_PAD_HOR - (FIELD_FOCUSED_BORDER_WIDTH - FIELD_BORDER_WIDTH));
+    lv_style_set_pad_ver(&theme->styles.field_focused, FIELD_PAD_VER - (FIELD_FOCUSED_BORDER_WIDTH - FIELD_BORDER_WIDTH));
 #endif
 
 #if LV_USE_TEXTAREA
@@ -1273,34 +1328,80 @@ static void style_init(my_theme_t * theme)
     lv_style_set_pad_bottom(&theme->styles.list_subheader, LIST_PAD);
 
 #if LV_USE_TABVIEW
-    style_init_reset(&theme->styles.tabs);
-    lv_style_set_bg_color(&theme->styles.tabs, TABS_COLOR);
-    lv_style_set_bg_opa(&theme->styles.tabs, LV_OPA_COVER);
-    lv_style_set_border_width(&theme->styles.tabs, 0);
-    lv_style_set_radius(&theme->styles.tabs, CARD_SHAPE);
-    lv_style_set_pad_all(&theme->styles.tabs, TABS_PAD);
-    lv_style_set_pad_gap(&theme->styles.tabs, TABS_GAP);
+    style_init_reset(&theme->styles.tabview_tabs);
+    lv_style_set_bg_color(&theme->styles.tabview_tabs, TABS_COLOR);
+    lv_style_set_bg_opa(&theme->styles.tabview_tabs, LV_OPA_COVER);
+    lv_style_set_border_width(&theme->styles.tabview_tabs, 0);
+    lv_style_set_radius(&theme->styles.tabview_tabs, CARD_SHAPE);
+    lv_style_set_pad_all(&theme->styles.tabview_tabs, TABS_PAD);
+    lv_style_set_pad_gap(&theme->styles.tabview_tabs, TABS_GAP);
 #endif
 
 #if LV_USE_BUTTON && LV_USE_TABVIEW
-    style_init_reset(&theme->styles.tab);
-    lv_style_set_bg_opa(&theme->styles.tab, LV_OPA_TRANSP);
-    lv_style_set_text_color(&theme->styles.tab, TAB_LABEL_COLOR);
-    lv_style_set_radius(&theme->styles.tab, TAB_SHAPE);
-    lv_style_set_pad_all(&theme->styles.tab, TAB_PAD);
+    style_init_reset(&theme->styles.tabview_tab);
+    lv_style_set_bg_opa(&theme->styles.tabview_tab, LV_OPA_TRANSP);
+    lv_style_set_text_color(&theme->styles.tabview_tab, TAB_LABEL_COLOR);
+    lv_style_set_radius(&theme->styles.tabview_tab, TAB_SHAPE);
+    lv_style_set_pad_all(&theme->styles.tabview_tab, TAB_PAD);
 #endif
 
 #if LV_USE_BUTTON && LV_USE_TABVIEW
-    style_init_reset(&theme->styles.tab_selected);
-    lv_style_set_bg_color(&theme->styles.tab_selected, TAB_SELECTED_COLOR);
-    lv_style_set_bg_opa(&theme->styles.tab_selected, LV_OPA_COVER);
-    lv_style_set_text_color(&theme->styles.tab_selected, TAB_SELECTED_LABEL_COLOR);
+    style_init_reset(&theme->styles.tabview_tab_selected);
+    lv_style_set_bg_color(&theme->styles.tabview_tab_selected, TAB_SELECTED_COLOR);
+    lv_style_set_bg_opa(&theme->styles.tabview_tab_selected, LV_OPA_COVER);
+    lv_style_set_text_color(&theme->styles.tabview_tab_selected, TAB_SELECTED_LABEL_COLOR);
 #endif
 
 #if LV_USE_TABVIEW
-    style_init_reset(&theme->styles.tab_page);
-    lv_style_set_pad_all(&theme->styles.tab_page, TAB_PAGE_PAD);
+    style_init_reset(&theme->styles.tabview_page);
+    lv_style_set_pad_all(&theme->styles.tabview_page, TAB_PAGE_PAD);
 #endif
+
+    style_init_reset(&theme->styles.statusline);
+    lv_style_set_bg_opa(&theme->styles.statusline, LV_OPA_TRANSP);
+    lv_style_set_text_color(&theme->styles.statusline, STATUSLINE_TEXT_COLOR);
+    lv_style_set_pad_hor(&theme->styles.statusline, STATUSLINE_PAD_HOR);
+    lv_style_set_pad_ver(&theme->styles.statusline, STATUSLINE_PAD_VER);
+    lv_style_set_pad_gap(&theme->styles.statusline, STATUSLINE_GAP);
+
+    style_init_reset(&theme->styles.statusline_dot);
+    lv_style_set_width(&theme->styles.statusline_dot, STATUSLINE_DOT_SIZE);
+    lv_style_set_height(&theme->styles.statusline_dot, STATUSLINE_DOT_SIZE);
+    lv_style_set_radius(&theme->styles.statusline_dot, LV_RADIUS_CIRCLE);
+    lv_style_set_bg_color(&theme->styles.statusline_dot, STATUSLINE_OK_COLOR);
+    lv_style_set_bg_opa(&theme->styles.statusline_dot, LV_OPA_COVER);
+    lv_style_set_border_width(&theme->styles.statusline_dot, 0);
+
+    style_init_reset(&theme->styles.statusline_dot_warning);
+    lv_style_set_bg_color(&theme->styles.statusline_dot_warning, STATUSLINE_WARNING_COLOR);
+
+    style_init_reset(&theme->styles.statusline_dot_error);
+    lv_style_set_bg_color(&theme->styles.statusline_dot_error, STATUSLINE_ERROR_COLOR);
+
+    style_init_reset(&theme->styles.tabs);
+    lv_style_set_bg_opa(&theme->styles.tabs, LV_OPA_TRANSP);
+    lv_style_set_border_side(&theme->styles.tabs, LV_BORDER_SIDE_BOTTOM);
+    lv_style_set_border_width(&theme->styles.tabs, DENSITY_BORDER);
+    lv_style_set_border_color(&theme->styles.tabs, TABS_DIVIDER_COLOR);
+    lv_style_set_radius(&theme->styles.tabs, 0);
+    lv_style_set_pad_all(&theme->styles.tabs, 0);
+    lv_style_set_pad_gap(&theme->styles.tabs, 0);
+
+    style_init_reset(&theme->styles.tabs_tab);
+    lv_style_set_bg_opa(&theme->styles.tabs_tab, LV_OPA_TRANSP);
+    lv_style_set_text_color(&theme->styles.tabs_tab, TABS_LABEL_COLOR);
+    lv_style_set_radius(&theme->styles.tabs_tab, 0);
+    lv_style_set_pad_hor(&theme->styles.tabs_tab, TABS_PAD_HOR);
+    lv_style_set_pad_ver(&theme->styles.tabs_tab, TABS_PAD_VER);
+    lv_style_set_pad_gap(&theme->styles.tabs_tab, TABS_ICON_GAP);
+    lv_style_set_border_side(&theme->styles.tabs_tab, LV_BORDER_SIDE_BOTTOM);
+    lv_style_set_border_width(&theme->styles.tabs_tab, TABS_INDICATOR_WIDTH);
+    lv_style_set_border_opa(&theme->styles.tabs_tab, LV_OPA_TRANSP);
+
+    style_init_reset(&theme->styles.tabs_tab_selected);
+    lv_style_set_text_color(&theme->styles.tabs_tab_selected, TABS_SELECTED_LABEL_COLOR);
+    lv_style_set_border_color(&theme->styles.tabs_tab_selected, TABS_INDICATOR_COLOR);
+    lv_style_set_border_opa(&theme->styles.tabs_tab_selected, LV_OPA_COVER);
 
 #if LV_USE_MSGBOX
     style_init_reset(&theme->styles.dialog);
@@ -1665,14 +1766,14 @@ static void theme_apply(lv_theme_t * th, lv_obj_t * obj)
 #if LV_USE_TABVIEW
         /* tabview > obj[0] */
         if(lv_obj_check_type(parent, &lv_tabview_class) && lss_is_child(parent, 0, obj)) {
-            lv_obj_add_style(obj, &theme->styles.tabs, 0);
+            lv_obj_add_style(obj, &theme->styles.tabview_tabs, 0);
             return;
         }
 #endif
 #if LV_USE_TABVIEW
         /* tabview > * > obj */
         if(lv_obj_check_type(lss_ancestor(obj, 2), &lv_tabview_class)) {
-            lv_obj_add_style(obj, &theme->styles.tab_page, 0);
+            lv_obj_add_style(obj, &theme->styles.tabview_page, 0);
             lv_obj_add_style(obj, &theme->styles.scrollbar, LV_PART_SCROLLBAR);
             lv_obj_add_style(obj, &theme->styles.scrollbar_scrolled, LV_PART_SCROLLBAR | LV_STATE_SCROLLED);
             return;
@@ -1711,11 +1812,11 @@ static void theme_apply(lv_theme_t * th, lv_obj_t * obj)
 #if LV_USE_TABVIEW
         /* tabview > *[0] > button */
         if(lv_obj_check_type(lss_ancestor(obj, 2), &lv_tabview_class) && lss_is_child(lss_ancestor(obj, 2), 0, parent)) {
-            lv_obj_add_style(obj, &theme->styles.tab, 0);
+            lv_obj_add_style(obj, &theme->styles.tabview_tab, 0);
             lv_obj_add_style(obj, &theme->styles.transition_exit, 0);
             lv_obj_add_style(obj, &theme->styles.state_pressed, LV_STATE_PRESSED);
             lv_obj_add_style(obj, &theme->styles.transition_enter, LV_STATE_PRESSED);
-            lv_obj_add_style(obj, &theme->styles.tab_selected, LV_STATE_CHECKED);
+            lv_obj_add_style(obj, &theme->styles.tabview_tab_selected, LV_STATE_CHECKED);
             lv_obj_add_style(obj, &theme->styles.focus_ring, LV_STATE_FOCUS_KEY);
             lv_obj_add_style(obj, &theme->styles.edit_ring, LV_STATE_EDITED);
             return;
@@ -1887,6 +1988,16 @@ static void theme_apply(lv_theme_t * th, lv_obj_t * obj)
         lv_obj_add_style(obj, &theme->styles.disabled, LV_STATE_DISABLED);
         return;
     }
+    if(lv_obj_check_type(obj, &lvgl_pathbar_button_class)) {
+        /* pathbar_button */
+        lv_obj_add_style(obj, &theme->styles.pathbar_button, 0);
+        lv_obj_add_style(obj, &theme->styles.transition_exit, 0);
+        lv_obj_add_style(obj, &theme->styles.pathbar_button_pressed, LV_STATE_PRESSED);
+        lv_obj_add_style(obj, &theme->styles.transition_enter, LV_STATE_PRESSED);
+        lv_obj_add_style(obj, &theme->styles.focus_ring, LV_STATE_FOCUS_KEY);
+        lv_obj_add_style(obj, &theme->styles.pathbar_button_disabled, LV_STATE_DISABLED);
+        return;
+    }
 #if LV_USE_MSGBOX
     if(lv_obj_check_type(obj, &lv_msgbox_footer_button_class)) {
         /* msgbox_footer_button */
@@ -1994,6 +2105,35 @@ static void theme_apply(lv_theme_t * th, lv_obj_t * obj)
         return;
     }
 #endif
+    if(lv_obj_check_type(obj, &lvgl_statusline_class)) {
+        /* statusline */
+        lv_obj_add_style(obj, &theme->styles.statusline, 0);
+        return;
+    }
+    if(lv_obj_check_type(obj, &lvgl_statusline_dot_class)) {
+        /* statusline_dot */
+        lv_obj_add_style(obj, &theme->styles.statusline_dot, 0);
+        lv_obj_add_style(obj, &theme->styles.statusline_dot_warning, LV_STATE_USER_1);
+        lv_obj_add_style(obj, &theme->styles.statusline_dot_error, LV_STATE_USER_2);
+        return;
+    }
+    if(lv_obj_check_type(obj, &lvgl_tabs_class)) {
+        /* tabs */
+        lv_obj_add_style(obj, &theme->styles.tabs, 0);
+        return;
+    }
+    if(lv_obj_check_type(obj, &lvgl_tabs_tab_class)) {
+        /* tabs_tab */
+        lv_obj_add_style(obj, &theme->styles.tabs_tab, 0);
+        lv_obj_add_style(obj, &theme->styles.transition_exit, 0);
+        lv_obj_add_style(obj, &theme->styles.state_pressed, LV_STATE_PRESSED);
+        lv_obj_add_style(obj, &theme->styles.transition_enter, LV_STATE_PRESSED);
+        lv_obj_add_style(obj, &theme->styles.tabs_tab_selected, LV_STATE_CHECKED);
+        lv_obj_add_style(obj, &theme->styles.focus_ring_inset, LV_STATE_FOCUS_KEY);
+        lv_obj_add_style(obj, &theme->styles.edit_ring_inset, LV_STATE_EDITED);
+        lv_obj_add_style(obj, &theme->styles.disabled, LV_STATE_DISABLED);
+        return;
+    }
     if(lv_obj_check_type(obj, &lvgl_chip_class)) {
         /* chip */
         lv_obj_add_style(obj, &theme->styles.chip, 0);
@@ -2009,6 +2149,7 @@ static void theme_apply(lv_theme_t * th, lv_obj_t * obj)
     if(lv_obj_check_type(obj, &lvgl_card_class)) {
         /* card */
         lv_obj_add_style(obj, &theme->styles.card, 0);
+        lv_obj_add_style(obj, &theme->styles.focus_ring, LV_STATE_FOCUS_KEY);
         lv_obj_add_style(obj, &theme->styles.scrollbar, LV_PART_SCROLLBAR);
         return;
     }

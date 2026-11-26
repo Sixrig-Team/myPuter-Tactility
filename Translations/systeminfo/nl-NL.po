@@ -3,44 +3,113 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Language: nl-NL\n"
 
+msgid " · largest block {}"
+msgstr " · grootste blok {}"
+
 msgid "(unnamed)"
 msgstr "(naamloos)"
 
-msgid "External"
-msgstr "Extern"
+msgid "About"
+msgstr "Over"
 
-msgid "Failed to allocate memory for task list"
-msgstr "Geheugen reserveren voor de takenlijst mislukt"
+msgid "All"
+msgstr "Alles"
 
-msgid "Hardware model: {}"
-msgstr "Hardwaremodel: {}"
+msgid "Chip"
+msgstr "Chip"
 
-msgid "Hardware vendor: {}"
-msgstr "Hardwarefabrikant: {}"
+msgid "Device"
+msgstr "Apparaat"
+
+msgid "Display"
+msgstr "Scherm"
+
+msgid "Flash"
+msgstr "Flash"
 
 msgid "Internal"
 msgstr "Intern"
 
-msgid "System Info"
-msgstr "Systeeminfo"
+msgid "External"
+msgstr "Extern"
 
-msgid "blocked"
-msgstr "geblokkeerd"
+msgid "RAM"
+msgstr "RAM"
 
-msgid "deleted"
-msgstr "verwijderd"
+msgid "Low stack first"
+msgstr "Weinig stack eerst"
 
-msgid "invalid"
-msgstr "ongeldig"
+msgid "Memory"
+msgstr "Geheugen"
 
-msgid "ready"
-msgstr "gereed"
+msgid "Model"
+msgstr "Model"
 
-msgid "running"
-msgstr "actief"
+msgid "Paused"
+msgstr "Gepauzeerd"
 
-msgid "suspended"
-msgstr "onderbroken"
+msgid "Paused tasks"
+msgstr "Gepauzeerde taken"
 
-msgid "{} / {} {} free ({} / {} bytes)"
-msgstr "{} / {} {} vrij ({} / {} bytes)"
+msgid "Priority"
+msgstr "Prioriteit"
+
+msgid "Ready"
+msgstr "Gereed"
+
+msgid "Ready to run"
+msgstr "Klaar om te draaien"
+
+msgid "Running"
+msgstr "Actief"
+
+msgid "Running now"
+msgstr "Nu actief"
+
+msgid "SD card"
+msgstr "SD-kaart"
+
+msgid "Software"
+msgstr "Software"
+
+msgid "Stack minimum"
+msgstr "Minimale stack"
+
+msgid "State"
+msgstr "Status"
+
+msgid "Storage"
+msgstr "Opslag"
+
+msgid "Tasks"
+msgstr "Taken"
+
+msgid "Uptime"
+msgstr "Looptijd"
+
+msgid "Vendor"
+msgstr "Fabrikant"
+
+msgid "Version {}"
+msgstr "Versie {}"
+
+msgid "Waiting"
+msgstr "Wachtend"
+
+msgid "Waiting for something"
+msgstr "Wacht op iets"
+
+msgid "{} d {} h"
+msgstr "{} d {} u"
+
+msgid "{} free of {}"
+msgstr "{} vrij van {}"
+
+msgid "{} h {} min"
+msgstr "{} u {} min"
+
+msgid "{} min"
+msgstr "{} min"
+
+msgid "{} · {} cores"
+msgstr "{} · {} kernen"

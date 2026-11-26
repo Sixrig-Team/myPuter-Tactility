@@ -14,6 +14,8 @@
 #define CONVERSATION_APP_ID "tactility.meshconversation"
 #define ADD_CONTACT_APP_ID "tactility.meshaddcontact"
 #define MESH_SETTINGS_APP_ID "tactility.meshsettings"
+#define MESH_INFO_APP_ID "tactility.meshinfo"
+#define CONTACT_DETAILS_APP_ID "tactility.meshcontactdetails"
 
 namespace tt::app::meshchat {
 
@@ -37,10 +39,7 @@ struct NetworkInfo {
 /** Queries the service thread, so it's called without the LVGL lock */
 NetworkInfo loadNetworkInfo();
 
-/**
- * A text line under the toolbar with the values in the secondary theme colour:
- * "Using [network] via [modulation]" while mesh is running, and "Mesh is OFF" when it isn't
- */
+/** A statusline under the toolbar: "[network] · [modulation]" while mesh is running, and a warning when it isn't */
 lv_obj_t* createNetworkHeader(lv_obj_t* parent);
 
 /** Requires the LVGL lock. Hides the header while mesh is running without a known network. */

@@ -16,6 +16,14 @@ else:
 
 DEVICES_DIRECTORY = "Devices"
 
+# Memory placement with SPIRAM. Tests/Python/device_memory_test.py pins these values and explains them.
+# malloc() puts allocations up to this size in internal RAM, larger ones in SPIRAM. Classic ESP32 keeps the IDF default.
+SPIRAM_MALLOC_ALWAYSINTERNAL = 8192
+# The stdio buffer of an open FAT file (the IDF default is 128 bytes). Larger than the threshold above, so it's in SPIRAM.
+FATFS_FILE_BUFFER_SIZE = 16384
+# Classic ESP32 has the IDF default threshold of 16384, so this buffer takes internal RAM
+FATFS_FILE_BUFFER_SIZE_ESP32 = 4096
+
 def print_warning(message):
     print(f"{SHELL_COLOR_ORANGE}WARNING: {message}{SHELL_COLOR_RESET}")
 
@@ -202,10 +210,16 @@ def write_core_variables(output_file, device_properties: dict):
         # EspNowBackendHosted.cpp's esp_hosted_send_custom_data()/esp_hosted_register_custom_callback()
         # need esp_hosted's peer-data feature enabled to exist at all.
         output_file.write("CONFIG_ESP_HOSTED_HOST_FEAT_PEER_DATA=y\n")
+        # The SDIO receive buffers (25 KB or more) are allocated from DMA-capable PSRAM first. Allocating them in
+        # internal RAM can fail, which drops Wi-Fi data and the link never recovers.
+        output_file.write("CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y\n")
         # ESP-IDF 6.1 defaults to requiring chip rev >=v3.1; boards in this repo (e.g. m5stack-tab5)
         # ship v1.0 silicon, which that bootloader refuses to boot.
         output_file.write("CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y\n")
         output_file.write("CONFIG_ESP32P4_REV_MIN_100=y\n")
+        # The ECDSA peripheral doesn't exist on that silicon. Without this, every TLS handshake logs an error before
+        # falling back to software verification.
+        output_file.write("CONFIG_MBEDTLS_HARDWARE_ECDSA_VERIFY=n\n")
 def write_flash_variables(output_file, device_properties: dict):
     flash_size = get_property_or_exit(device_properties, "hardware.flashSize")
     if not flash_size.endswith("MB"):
@@ -258,10 +272,25 @@ def write_spiram_variables(output_file, device_properties: dict):
     # Reduce IRAM usage
     output_file.write("CONFIG_SPIRAM_USE_MALLOC=y\n")
     output_file.write("CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y\n")
-    # With 5 buffers, HTTPS downloads stall for seconds on some access points. These buffers are allocated in SPIRAM.
-    output_file.write("CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16\n")
+    # lwIP holds a received packet in its Wi-Fi RX buffer until the app reads it. With fewer buffers than the TCP window
+    # (below) has packets, a slow reader (e.g. writing to an SD card) uses all of them, downloads stall and beacons are
+    # missed until the connection drops. These buffers are allocated in SPIRAM.
+    output_file.write("CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=64\n")
     # TLS sessions (handshakes, record buffers) otherwise take internal RAM
     output_file.write("CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y\n")
+    # Record buffers stay allocated per connection instead of being allocated per read/write
+    output_file.write("CONFIG_MBEDTLS_DYNAMIC_BUFFER=n\n")
+    output_file.write("CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=16384\n")
+    # Larger TCP window for download throughput. The pbufs are allocated in SPIRAM.
+    output_file.write("CONFIG_LWIP_TCP_WND_DEFAULT=65535\n")
+    output_file.write("CONFIG_LWIP_TCP_RECVMBOX_SIZE=64\n")
+    output_file.write("CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768\n")
+    # stdio buffer per open file, so small reads and writes are combined into whole sectors
+    if idf_target == "esp32":
+        output_file.write(f"CONFIG_FATFS_VFS_FSTAT_BLKSIZE={FATFS_FILE_BUFFER_SIZE_ESP32}\n")
+    else:
+        output_file.write(f"CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL={SPIRAM_MALLOC_ALWAYSINTERNAL}\n")
+        output_file.write(f"CONFIG_FATFS_VFS_FSTAT_BLKSIZE={FATFS_FILE_BUFFER_SIZE}\n")
     # Performance improvements
     if idf_target == "esp32s3":
         output_file.write("# Fix error \"PSRAM space not enough for the Flash instructions\" on boot:\n")
@@ -290,6 +319,14 @@ def write_iram_reduction(output_file, device_properties: dict):
     ):
         output_file.write(f"CONFIG_{option}=n\n")
 
+def write_app_hub_online(output_file, device_properties: dict):
+    has_spiram = get_property_or_exit(device_properties, "hardware.spiRam")
+    if has_spiram == "true":
+        return
+    # Devices without PSRAM don't have the memory for a TLS connection, so App Hub only handles the installed apps
+    output_file.write("# App Hub offline only on devices without PSRAM\n")
+    output_file.write("CONFIG_TT_APP_HUB_ONLINE=n\n")
+
 def write_performance_improvements(output_file, device_properties: dict):
     idf_target = get_property_or_exit(device_properties, "hardware.target").lower()
     if idf_target == "esp32s3":
@@ -303,6 +340,10 @@ def write_lvgl_variable_placeholders(output_file):
     output_file.write("CONFIG_LV_FONT_DEFAULT_MONTSERRAT_8=y\n")
     output_file.write("CONFIG_TT_FONT_DEFAULT_SIZE=8\n")
 
+# Default font size scales with DPI so text has the same physical size as on the LilyGO T-Deck
+REFERENCE_DPI = 143
+REFERENCE_FONT_SIZE = 14
+
 def get_montserrat_size(font_size: int) -> int:
     # LVGL's built-in Montserrat fonts exist in even sizes from 8 to 48
     return max(8, min(48, (font_size + 1) // 2 * 2))
@@ -312,10 +353,7 @@ def write_lvgl_variables(output_file, device_properties: dict):
     if not has_group(device_properties, "lvgl") or not has_group(device_properties, "display"):
         write_lvgl_variable_placeholders(output_file)
         return
-    # LVGL DPI overrides the real DPI settings
-    dpi_text = get_property_or_none(device_properties, "lvgl.dpi")
-    if dpi_text is None:
-        dpi_text = get_property_or_exit(device_properties, "display.dpi")
+    dpi_text = get_property_or_exit(device_properties, "display.dpi")
     dpi = safe_int(dpi_text, f"DPI must be an integer, but was: '{dpi_text}'")
     output_file.write(f"CONFIG_LV_DPI_DEF={dpi}\n")
     color_depth = get_property_or_exit(device_properties, "lvgl.colorDepth")
@@ -340,16 +378,39 @@ def write_lvgl_variables(output_file, device_properties: dict):
             if not 0 <= percent <= 100:
                 exit_with_error(f"{key} must be between 0 and 100, but was: {percent}")
             output_file.write(f"{config}={percent}\n")
+    for key, config, minimum in (
+        ("launcher.iconSizeScale", "CONFIG_TT_LAUNCHER_ICON_SIZE_SCALE", 0.25),
+        ("launcher.iconSpacingScale", "CONFIG_TT_LAUNCHER_ICON_SPACING_SCALE", 0.0)
+    ):
+        scale_text = get_property_or_none(device_properties, key)
+        if scale_text is not None:
+            try:
+                scale = float(scale_text)
+            except ValueError:
+                exit_with_error(f"{key} must be a number, but was: '{scale_text}'")
+            if not minimum <= scale <= 4:
+                exit_with_error(f"{key} must be between {minimum} and 4, but was: {scale_text}")
+            output_file.write(f"{config}={round(scale * 100)}\n")
     draw_buffer_lines_text = get_property_or_none(device_properties, "lvgl.drawBufferLines")
     if draw_buffer_lines_text is not None:
         draw_buffer_lines = safe_int(draw_buffer_lines_text, f"lvgl.drawBufferLines must be an integer, but was: '{draw_buffer_lines_text}'")
         if not 0 <= draw_buffer_lines <= 4096:
             exit_with_error(f"lvgl.drawBufferLines must be between 0 and 4096, but was: {draw_buffer_lines}")
         output_file.write(f"CONFIG_TT_LVGL_DRAW_BUFFER_LINES={draw_buffer_lines}\n")
+    prefer_external_ram_text = get_property_or_none(device_properties, "lvgl.preferExternalRam")
+    if prefer_external_ram_text is not None:
+        if prefer_external_ram_text not in ("true", "false"):
+            exit_with_error(f"lvgl.preferExternalRam must be 'true' or 'false', but was: '{prefer_external_ram_text}'")
+        output_file.write(f"CONFIG_TT_LVGL_PREFER_EXTERNAL_RAM={'y' if prefer_external_ram_text == 'true' else 'n'}\n")
     font_size_text = get_property_or_none(device_properties, "font.defaultSize")
     if font_size_text is None:
-        font_size_text = get_property_or_default(device_properties, "lvgl.fontSize", "14")
-    font_size = safe_int(font_size_text, f"Font size must be an integer, but was: '{font_size_text}'")
+        font_size_text = get_property_or_none(device_properties, "lvgl.fontSize")
+    if font_size_text is None:
+        display_dpi_text = get_property_or_exit(device_properties, "display.dpi")
+        display_dpi = safe_int(display_dpi_text, f"DPI must be an integer, but was: '{display_dpi_text}'")
+        font_size = round(REFERENCE_FONT_SIZE * display_dpi / REFERENCE_DPI)
+    else:
+        font_size = safe_int(font_size_text, f"Font size must be an integer, but was: '{font_size_text}'")
     output_file.write(f"CONFIG_TT_FONT_DEFAULT_SIZE={font_size}\n")
     montserrat_size = get_montserrat_size(font_size)
     output_file.write(f"CONFIG_LV_FONT_MONTSERRAT_{montserrat_size}=y\n")
@@ -482,6 +543,7 @@ def write_properties(output_file, device_properties: dict, device_id: str, is_de
     write_partition_table(output_file, device_properties, is_dev)
     write_spiram_variables(output_file, device_properties)
     write_iram_reduction(output_file, device_properties)
+    write_app_hub_online(output_file, device_properties)
     write_performance_improvements(output_file, device_properties)
     write_usb_variables(output_file, device_properties)
     write_bluetooth_variables(output_file, device_properties)
@@ -506,7 +568,9 @@ def clean_build_dirs_on_platform_change(previous_target: str, new_target: str):
     if os.path.isdir("build"):
         dirs_to_remove.append("build")
     for d in glob.glob("cmake-build-*/"):
-        dirs_to_remove.append(d.rstrip("/"))
+        # The Linux simulator build doesn't depend on the ESP32 target
+        if d.rstrip("/") != "cmake-build-linux":
+            dirs_to_remove.append(d.rstrip("/"))
     if not dirs_to_remove:
         return
     print(f"Platform changed ({previous_target} -> {new_target}), removing build dirs:")

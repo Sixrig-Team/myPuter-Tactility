@@ -81,6 +81,16 @@ error_t app_hub_search(const char* query, AppHubAppVisitorFn visitor, void* cont
  */
 error_t app_hub_get_app(const char* id, struct AppHubApp* app);
 
+/**
+ * Lets a blocking call return early when one of @a bits of @a event_group is signalled, e.g. the bit of the app's
+ * AppEventSubscription so that a close request isn't delayed by a download.
+ * The bits stay signalled for the caller to handle.
+ */
+struct AppHubInterrupt {
+    struct TaskEventGroup* event_group;
+    uint32_t bits;
+};
+
 /** What the details of a catalog app have next to its description */
 struct AppHubAppDetails {
     /** The catalog version */
@@ -95,11 +105,13 @@ struct AppHubAppDetails {
  * @param[out] description the description, must not be NULL
  * @param[in] description_size the size of @a description
  * @param[out] details the version name and whether this device can install and run the app, must not be NULL
+ * @param[in] interrupt NULL, or the bits that cancel the download
  * @retval ERROR_NOT_FOUND when the app isn't in the catalog
  * @retval ERROR_BUFFER_OVERFLOW when @a description_size is too small
  * @retval ERROR_RESOURCE when the download failed
+ * @retval ERROR_INVALID_STATE when @a interrupt cancelled the download
  */
-error_t app_hub_get_details(const char* id, char* description, size_t description_size, struct AppHubAppDetails* details);
+error_t app_hub_get_details(const char* id, char* description, size_t description_size, struct AppHubAppDetails* details, const struct AppHubInterrupt* interrupt);
 
 /**
  * Get the path of the icon of a catalog app, which is downloaded when it isn't cached yet.
@@ -108,10 +120,12 @@ error_t app_hub_get_details(const char* id, char* description, size_t descriptio
  * @param[in] mono true for the monochrome icon, false for the colour icon
  * @param[out] path the path of the SVG file, must not be NULL
  * @param[in] path_size the size of @a path
+ * @param[in] interrupt NULL, or the bits that cancel the download
  * @retval ERROR_NOT_FOUND when the app isn't in the catalog
  * @retval ERROR_RESOURCE when the app has no such icon or the download failed
+ * @retval ERROR_INVALID_STATE when @a interrupt cancelled the download
  */
-error_t app_hub_get_icon(const char* id, bool mono, char* path, size_t path_size);
+error_t app_hub_get_icon(const char* id, bool mono, char* path, size_t path_size, const struct AppHubInterrupt* interrupt);
 
 // endregion
 
@@ -155,6 +169,66 @@ error_t app_hub_update_all(uint32_t* operation_id);
  * @retval ERROR_RESOURCE_BUSY an install of this app or an update of all apps is pending
  */
 error_t app_hub_remove(const char* id, uint32_t* operation_id);
+
+// endregion
+
+// region Repositories
+
+#define APP_HUB_REPOSITORY_URL_MAX_LENGTH 255
+/** The most repositories there can be, including the official one */
+#define APP_HUB_REPOSITORY_MAX_COUNT 8
+
+/**
+ * A repository is a catalog of apps on a server. The catalog is the apps of the enabled repositories.
+ * When more than one has the same app, the app of the repository that is first in the list is used.
+ * The official repository is always first.
+ */
+struct AppHubRepository {
+    /** The base URL: the address of the folder that has a folder per Tactility version, without a trailing slash */
+    char url[APP_HUB_REPOSITORY_URL_MAX_LENGTH + 1];
+    bool enabled;
+    /** The repository of the Tactility project. It can be disabled, but not removed. */
+    bool official;
+};
+
+/**
+ * @param[in] repository the repository, only valid during the call
+ * @return true to continue, false to stop
+ */
+typedef bool (*AppHubRepositoryVisitorFn)(const struct AppHubRepository* repository, void* context);
+
+/**
+ * Visit the repositories in order. The official one is first.
+ * Reads storage, so it must not be called on the LVGL thread.
+ */
+error_t app_hub_repository_for_each(AppHubRepositoryVisitorFn visitor, void* context);
+
+/**
+ * Add a repository to the end of the list, enabled.
+ * A change of the repositories discards the catalog and queues a refresh.
+ * Reads and writes storage, so it must not be called on the LVGL thread.
+ * @param[in] url the base URL, which must start with https://. A trailing slash is removed.
+ * @retval ERROR_INVALID_ARGUMENT @a url is not a valid HTTPS URL
+ * @retval ERROR_ALREADY_EXISTS the repository is in the list already
+ * @retval ERROR_OUT_OF_RANGE the list has APP_HUB_REPOSITORY_MAX_COUNT repositories
+ */
+error_t app_hub_repository_add(const char* url);
+
+/**
+ * Remove a repository. A change of the repositories discards the catalog and queues a refresh.
+ * Reads and writes storage, so it must not be called on the LVGL thread.
+ * @retval ERROR_NOT_FOUND the repository isn't in the list
+ * @retval ERROR_NOT_ALLOWED the repository is the official one
+ */
+error_t app_hub_repository_remove(const char* url);
+
+/**
+ * Enable or disable a repository, which includes the official one.
+ * A change of the repositories discards the catalog and queues a refresh.
+ * Reads and writes storage, so it must not be called on the LVGL thread.
+ * @retval ERROR_NOT_FOUND the repository isn't in the list
+ */
+error_t app_hub_repository_set_enabled(const char* url, bool enabled);
 
 // endregion
 

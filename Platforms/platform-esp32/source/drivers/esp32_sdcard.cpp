@@ -7,6 +7,8 @@
 
 #include <sdmmc_cmd.h>
 
+#include <tactility/log.h>
+
 #include <soc/soc_caps.h>
 #if SOC_SDMMC_HOST_SUPPORTED
 #include <tactility/drivers/esp32_sdmmc.h>
@@ -47,6 +49,8 @@ static SdcardBusLock* find_by_slot(int slot) {
     }
     return nullptr;
 }
+
+#define TAG "esp32_sdcard"
 
 static esp_err_t locked_do_transaction(int slot, sdmmc_command_t* cmd) {
     const SdcardBusLock* entry = find_by_slot(slot);

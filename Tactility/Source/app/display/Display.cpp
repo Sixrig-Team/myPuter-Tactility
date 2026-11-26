@@ -11,18 +11,14 @@
 #include <tactility/log.h>
 
 #include <Tactility/Tactility.h>
-#include <Tactility/app/selectiondialog/SelectionDialog.h>
-#ifdef ESP_PLATFORM
-#include <Tactility/service/displayidle/DisplayIdleService.h>
-#endif
 #include <Tactility/service/autorotate/AutoRotateService.h>
 #include <Tactility/settings/DisplaySettings.h>
 
 #include <app/event.h>
-#include <app/manager.h>
 #include <app/manifest.h>
 #include <app/scheduler.h>
 
+#include <algorithm>
 #include <new>
 
 #include <lvgl_window_manager/window_manager.h>
@@ -37,9 +33,6 @@
 
 #include <lvgl.h>
 
-#include <string>
-#include <vector>
-
 #ifdef ESP_PLATFORM
 #include <sdkconfig.h>
 #endif
@@ -52,42 +45,16 @@ constexpr auto* TAG = "Display";
 
 namespace {
 
-struct TimeoutOption {
-    uint32_t ms;
-    const char* name;
-};
-
-constexpr TimeoutOption TIMEOUT_OPTIONS[] = {
-    { 15000, tr_noop("15 seconds") },
-    { 30000, tr_noop("30 seconds") },
-    { 60000, tr_noop("1 minute") },
-    { 120000, tr_noop("2 minutes") },
-    { 300000, tr_noop("5 minutes") },
-    { 0, tr_noop("Never") },
-};
-
 // The icon is an upright phone with its bar at the bottom, rotated clockwise (0.1 degree units) to the screen's shape.
 // In settings::display::Orientation order: Landscape, Portrait, LandscapeFlipped, PortraitFlipped
 constexpr int32_t ORIENTATION_ICON_ROTATIONS[] = { 2700, 0, 900, 1800 };
 
-// In settings::display::ScreensaverType order
-constexpr const char* SCREENSAVER_NAMES[] = { tr_noop("None"), tr_noop("Bouncing Balls"), tr_noop("Mystify"), tr_noop("Matrix Rain"), tr_noop("StackChan") };
-
 struct Context {
     uint32_t appInstanceId;
     settings::display::DisplaySettings displaySettings;
-    bool displaySettingsUpdated = false;
+    bool orientationSettingsUpdated = false;
     TaskEventGroup* eventGroup = nullptr;
-    uint32_t selectTimeoutBit = 0;
-    uint32_t selectScreensaverBit = 0;
-    uint32_t timeoutDialogId = 0;
-    uint32_t screensaverDialogId = 0;
     // Widgets, valid while the window is shown
-    lv_obj_t* timeoutSwitch = nullptr;
-    // Shown when the auto screen off is enabled: the timeout and screensaver
-    lv_obj_t* timeoutCard = nullptr;
-    lv_obj_t* timeoutValueLabel = nullptr;
-    lv_obj_t* screensaverValueLabel = nullptr;
     // Shown when auto-rotate is off or unavailable: the orientation label and chips
     lv_obj_t* orientationCard = nullptr;
     lv_obj_t* orientationChips = nullptr;
@@ -95,51 +62,25 @@ struct Context {
 };
 
 
-Device* getBacklightDevice() {
-    Device* display;
-    check(device_get_first_by_type(&DISPLAY_TYPE, &display) == ERROR_NONE);
-    // Boards not yet migrated to the kernel display driver register a placeholder device (so the
-    // devicetree node resolves) with a NULL api - nothing for display_get_backlight() to act on.
-    if (device_get_driver(display)->api == nullptr) {
-        device_put(display);
-        return nullptr;
-    }
-    Device* backlight = nullptr;
-    display_get_backlight(display, &backlight);
-    device_put(display);
-    return backlight;
-}
-
 void onBackPressed(lv_event_t* event) {
     auto* ctx = static_cast<Context*>(lv_event_get_user_data(event));
     app_event_emit_close(ctx->appInstanceId);
 }
 
-// The slider shows a percentage of the backlight's brightness range
-int32_t brightnessToPercent(Device* backlight, int32_t brightness) {
-    const int32_t min = backlight_get_min_brightness(backlight);
-    const int32_t range = backlight_get_max_brightness(backlight) - min;
-    return range > 0 ? ((brightness - min) * 100 + range / 2) / range : 100;
-}
-
-int32_t percentToBrightness(Device* backlight, int32_t percent) {
-    const int32_t min = backlight_get_min_brightness(backlight);
-    const int32_t range = backlight_get_max_brightness(backlight) - min;
-    const int32_t brightness = min + (percent * range + 50) / 100;
-    // A brightness of 0 turns the backlight off, so 0% is the dimmest setting that is still on
-    return brightness < 1 ? 1 : brightness;
-}
+constexpr int32_t BRIGHTNESS_STEP = settings::display::BACKLIGHT_STEP_PERCENT;
 
 void onBacklightSliderEvent(lv_event_t* event) {
     auto* slider_box = lv_event_get_current_target_obj(event);
     auto* ctx = static_cast<Context*>(lv_event_get_user_data(event));
-    auto* backlight = getBacklightDevice();
+    auto* backlight = settings::display::getBacklight();
     assert(backlight != nullptr);
 
     const int32_t percent = lvgl_sliderbox_get_value(slider_box);
-    ctx->displaySettings.backlightDuty = static_cast<uint8_t>(percentToBrightness(backlight, percent));
-    ctx->displaySettingsUpdated = true;
+    ctx->displaySettings.backlightDuty = static_cast<uint8_t>(settings::display::backlightPercentToBrightness(backlight, percent));
     backlight_set_brightness(backlight, ctx->displaySettings.backlightDuty);
+    if (!settings::display::queueSaveBacklightDuty(ctx->displaySettings.backlightDuty)) {
+        LOG_E(TAG, "Failed to queue saving brightness");
+    }
     device_put(backlight);
 }
 
@@ -170,7 +111,7 @@ void onOrientationChipPressed(lv_event_t* event) {
     auto selected_orientation = static_cast<settings::display::Orientation>(selected_index);
     if (selected_orientation != ctx->displaySettings.orientation) {
         ctx->displaySettings.orientation = selected_orientation;
-        ctx->displaySettingsUpdated = true;
+        ctx->orientationSettingsUpdated = true;
         lv_display_set_rotation(lv_display_get_default(), settings::display::toLvglDisplayRotation(selected_orientation));
         setCheckedChip(ctx->orientationChips, selected_orientation);
     }
@@ -181,7 +122,7 @@ void onAutoRotateSwitch(lv_event_t* event) {
     auto* sw = static_cast<lv_obj_t*>(lv_event_get_target(event));
     bool enabled = lv_obj_has_state(sw, LV_STATE_CHECKED);
     ctx->displaySettings.autoRotateEnabled = enabled;
-    ctx->displaySettingsUpdated = true;
+    ctx->orientationSettingsUpdated = true;
     updateOrientationVisibility(ctx);
 }
 
@@ -232,114 +173,6 @@ lv_obj_t* createOrientationChips(lv_obj_t* parent, settings::display::Orientatio
     return chips;
 }
 
-void onTimeoutSwitch(lv_event_t* event) {
-    auto* ctx = static_cast<Context*>(lv_event_get_user_data(event));
-    auto* sw = static_cast<lv_obj_t*>(lv_event_get_target(event));
-    bool enabled = lv_obj_has_state(sw, LV_STATE_CHECKED);
-    ctx->displaySettings.backlightTimeoutEnabled = enabled;
-    ctx->displaySettingsUpdated = true;
-    if (ctx->timeoutCard) {
-        lv_obj_set_hidden(ctx->timeoutCard, !enabled);
-    }
-}
-
-const char* getTimeoutName(uint32_t ms) {
-    for (const auto& option : TIMEOUT_OPTIONS) {
-        if (option.ms == ms) {
-            return tr(option.name);
-        }
-    }
-    return tr("Custom");
-}
-
-const char* getScreensaverName(settings::display::ScreensaverType type) {
-    const auto index = static_cast<size_t>(type);
-    return index < std::size(SCREENSAVER_NAMES) ? tr(SCREENSAVER_NAMES[index]) : "";
-}
-
-/** Requires the LVGL lock */
-void updateTimeoutLabels(Context* ctx) {
-    if (ctx->timeoutValueLabel != nullptr) {
-        lv_label_set_text(ctx->timeoutValueLabel, getTimeoutName(ctx->displaySettings.backlightTimeoutMs));
-        lv_label_set_text(ctx->screensaverValueLabel, getScreensaverName(ctx->displaySettings.screensaverType));
-    }
-}
-
-void onChangeTimeoutPressed(lv_event_t* event) {
-    auto* ctx = static_cast<Context*>(lv_event_get_user_data(event));
-    task_event_group_signal(ctx->eventGroup, ctx->selectTimeoutBit);
-}
-
-void onChangeScreensaverPressed(lv_event_t* event) {
-    auto* ctx = static_cast<Context*>(lv_event_get_user_data(event));
-    task_event_group_signal(ctx->eventGroup, ctx->selectScreensaverBit);
-}
-
-void startTimeoutSelection(Context* ctx) {
-    if (ctx->timeoutDialogId != 0) {
-        return;
-    }
-    std::vector<std::string> items;
-    for (const auto& option : TIMEOUT_OPTIONS) {
-        items.emplace_back(tr(option.name));
-    }
-    ctx->timeoutDialogId = selectiondialog::start(ctx->appInstanceId, tr("Timeout"), items);
-}
-
-void startScreensaverSelection(Context* ctx) {
-    if (ctx->screensaverDialogId != 0) {
-        return;
-    }
-    std::vector<std::string> items;
-    for (const auto* name : SCREENSAVER_NAMES) {
-        items.emplace_back(tr(name));
-    }
-    ctx->screensaverDialogId = selectiondialog::start(ctx->appInstanceId, tr("Screensaver"), items);
-}
-
-// Other results than an index mean that the dialog was dismissed
-void onTimeoutSelectionResult(Context* ctx, int32_t selected) {
-    ctx->timeoutDialogId = 0;
-    if (selected >= 0 && selected < static_cast<int32_t>(std::size(TIMEOUT_OPTIONS))) {
-        ctx->displaySettings.backlightTimeoutMs = TIMEOUT_OPTIONS[selected].ms;
-        ctx->displaySettingsUpdated = true;
-    }
-}
-
-void onScreensaverSelectionResult(Context* ctx, int32_t selected) {
-    ctx->screensaverDialogId = 0;
-    if (selected >= 0 && selected < static_cast<int32_t>(settings::display::ScreensaverType::Count)) {
-        ctx->displaySettings.screensaverType = static_cast<settings::display::ScreensaverType>(selected);
-        ctx->displaySettingsUpdated = true;
-    }
-}
-
-/** A row in a card: "Title          Value [Change]" */
-lv_obj_t* createValueRow(lv_obj_t* card, const char* title, lv_event_cb_t onChange, Context* ctx) {
-    auto* row = lv_obj_create(card);
-    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_all(row, 0, LV_STATE_DEFAULT);
-    lv_obj_set_style_border_width(row, 0, LV_STATE_DEFAULT);
-    // The card provides the background
-    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, LV_STATE_DEFAULT);
-    lv_obj_set_scrollable(row, false);
-
-    auto* title_label = lv_label_create(row);
-    lv_label_set_text(title_label, title);
-    lv_obj_set_flex_grow(title_label, 1);
-
-    auto* value_label = lv_label_create(row);
-
-    auto* button = lv_button_create(row);
-    auto* icon = lv_label_create(button);
-    lv_obj_set_style_text_font(icon, lvgl_get_shared_icon_default_font(), LV_STATE_DEFAULT);
-    lv_label_set_text(icon, LVGL_ICON_SHARED_LIST_ALT);
-    lv_obj_add_event_cb(button, onChange, LV_EVENT_SHORT_CLICKED, ctx);
-    return value_label;
-}
-
 void createWidgets(lv_obj_t* parent, void* userData) {
     auto* ctx = static_cast<Context*>(userData);
 
@@ -348,7 +181,13 @@ void createWidgets(lv_obj_t* parent, void* userData) {
     lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(parent, 0, LV_STATE_DEFAULT);
 
-    auto* backlight = getBacklightDevice();
+    auto* backlight = settings::display::getBacklight();
+    if (backlight != nullptr) {
+        uint8_t current_duty = 0;
+        if (backlight_get_brightness(backlight, &current_duty) == ERROR_NONE) {
+            ctx->displaySettings.backlightDuty = current_duty;
+        }
+    }
 
     auto* toolbar = lvgl_toolbar_create(parent, tr("Display"));
     // The global toolbar nav callback only knows how to stop old-model apps.
@@ -365,16 +204,15 @@ void createWidgets(lv_obj_t* parent, void* userData) {
     // DisplayApi has no gamma curve control yet.
 
     if (backlight != nullptr) {
-        bool is_on_off_brightness = backlight_get_min_brightness(backlight) == 0 && backlight_get_max_brightness(backlight) == 1;
-        if (!is_on_off_brightness) {
+        if (settings::display::backlightSupportsBrightness(backlight)) {
             auto* brightness_label = lv_label_create(main_wrapper);
             lv_label_set_text(brightness_label, tr("Brightness"));
 
             auto* brightness_card = lvgl_card_create(main_wrapper);
             lv_obj_set_size(brightness_card, LV_PCT(100), LV_SIZE_CONTENT);
 
-            const int32_t percent = brightnessToPercent(backlight, ctx->displaySettings.backlightDuty);
-            auto* brightness_slider = lvgl_sliderbox_create(brightness_card, 0, 100, 10, percent);
+            const int32_t percent = settings::display::backlightBrightnessToPercent(backlight, ctx->displaySettings.backlightDuty);
+            auto* brightness_slider = lvgl_sliderbox_create(brightness_card, settings::display::BACKLIGHT_MIN_PERCENT, 100, BRIGHTNESS_STEP, percent);
             lv_obj_set_width(brightness_slider, LV_PCT(100));
             lvgl_sliderbox_add_value_changed_cb(brightness_slider, onBacklightSliderEvent, ctx);
         }
@@ -412,71 +250,25 @@ void createWidgets(lv_obj_t* parent, void* userData) {
     ctx->orientationChips = createOrientationChips(orientation_group, ctx->displaySettings.orientation, onOrientationChipPressed, ctx);
 
     updateOrientationVisibility(ctx);
-
-    // Screen timeout
-    // Note: DisplayIdleService doesn't act on these settings for kernel-driver displays yet
-    // (it only looks up the deprecated tt::hal::display::DisplayDevice), so these currently
-    // just get saved without taking effect. Kept for parity/forward-compatibility.
-
-    if (backlight != nullptr) {
-        auto* timeout_wrapper = lv_obj_create(main_wrapper);
-        lv_obj_set_size(timeout_wrapper, LV_PCT(100), LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(timeout_wrapper, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(timeout_wrapper, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_all(timeout_wrapper, 0, LV_STATE_DEFAULT);
-        lv_obj_set_style_border_width(timeout_wrapper, 0, LV_STATE_DEFAULT);
-        lv_obj_set_scrollable(timeout_wrapper, false);
-
-        auto* timeout_label = lv_label_create(timeout_wrapper);
-        lv_label_set_text(timeout_label, tr("Auto screen off"));
-        lv_obj_set_flex_grow(timeout_label, 1);
-
-        ctx->timeoutSwitch = lv_switch_create(timeout_wrapper);
-        if (ctx->displaySettings.backlightTimeoutEnabled) {
-            lv_obj_add_state(ctx->timeoutSwitch, LV_STATE_CHECKED);
-        }
-        lv_obj_add_event_cb(ctx->timeoutSwitch, onTimeoutSwitch, LV_EVENT_VALUE_CHANGED, ctx);
-
-        auto* timeout_card = lvgl_card_create(main_wrapper);
-        lv_obj_set_size(timeout_card, LV_PCT(100), LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(timeout_card, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_hidden(timeout_card, !ctx->displaySettings.backlightTimeoutEnabled);
-        ctx->timeoutCard = timeout_card;
-
-        ctx->timeoutValueLabel = createValueRow(timeout_card, tr("Timeout"), onChangeTimeoutPressed, ctx);
-        ctx->screensaverValueLabel = createValueRow(timeout_card, tr("Screensaver"), onChangeScreensaverPressed, ctx);
-        updateTimeoutLabels(ctx);
-    }
 }
 
 void destroyWidgets(void* userData) {
     auto* ctx = static_cast<Context*>(userData);
-    ctx->timeoutSwitch = nullptr;
-    ctx->timeoutCard = nullptr;
-    ctx->timeoutValueLabel = nullptr;
-    ctx->screensaverValueLabel = nullptr;
     ctx->orientationCard = nullptr;
     ctx->orientationChips = nullptr;
     ctx->autoRotateSwitch = nullptr;
 }
 
-// Mirrors the old onHide() behaviour: persist the settings (regardless of whether the app is
-// giving up its thread for a save/resume cycle, or closing for good) whenever they changed.
+// Persist the non-brightness settings after the window is removed and its widgets can no longer change them.
 struct SaveSettingsJob {
-    settings::display::DisplaySettings settings;
+    settings::display::Orientation orientation;
+    bool autoRotateEnabled;
 };
 
 /** File operation: it runs on the file operations task, which frees the job */
 void saveSettingsInBackground(void* context) {
     auto* job = static_cast<SaveSettingsJob*>(context);
-    settings::display::save(job->settings);
-#ifdef ESP_PLATFORM
-    // Notify DisplayIdle service to reload settings
-    auto displayIdle = service::displayidle::findService();
-    if (displayIdle) {
-        displayIdle->reloadSettings();
-    }
-#endif
+    settings::display::saveOrientationAndAutoRotate(job->orientation, job->autoRotateEnabled);
     // Notify AutoRotate service to reload settings
     auto autoRotate = service::autorotate::findService();
     if (autoRotate) {
@@ -486,9 +278,9 @@ void saveSettingsInBackground(void* context) {
 }
 
 void persistIfUpdated(Context& ctx) {
-    if (ctx.displaySettingsUpdated) {
+    if (ctx.orientationSettingsUpdated) {
         // Queued, so file IO doesn't block the UI
-        auto* job = new (::std::nothrow) SaveSettingsJob { ctx.displaySettings };
+        auto* job = new (::std::nothrow) SaveSettingsJob { ctx.displaySettings.orientation, ctx.displaySettings.autoRotateEnabled };
         if (job == nullptr || file_ops_queue(saveSettingsInBackground, job, nullptr) != ERROR_NONE) {
             LOG_E(TAG, "Failed to queue saving display settings");
             delete job;
@@ -506,8 +298,6 @@ int32_t appMain(int argc, char* argv[]) {
     TaskEventGroup event_group {};
     task_event_group_construct(&event_group);
     ctx.eventGroup = &event_group;
-    check(task_event_group_claim_bit(&event_group, &ctx.selectTimeoutBit) == ERROR_NONE);
-    check(task_event_group_claim_bit(&event_group, &ctx.selectScreensaverBit) == ERROR_NONE);
 
     AppEventSubscription sub {};
     check(app_event_subscribe(&sub, &event_group) == ERROR_NONE);
@@ -516,33 +306,13 @@ int32_t appMain(int argc, char* argv[]) {
 
     bool shouldClose = false;
     while (!shouldClose) {
-        uint32_t flags = 0;
-        task_event_group_wait_any(&event_group, &flags, portMAX_DELAY);
-
-        if (flags & ctx.selectTimeoutBit) {
-            startTimeoutSelection(&ctx);
-        }
-        if (flags & ctx.selectScreensaverBit) {
-            startScreensaverSelection(&ctx);
-        }
+        task_event_group_wait_any(&event_group, nullptr, portMAX_DELAY);
 
         AppEvent event {};
         while (app_event_poll(&sub, &event) == ERROR_NONE) {
             switch (event.type) {
                 case APP_EVENT_CLOSE:
-                    persistIfUpdated(ctx);
                     shouldClose = true;
-                    break;
-                case APP_EVENT_RESULT:
-                    if (event.result.launch_id == ctx.timeoutDialogId) {
-                        onTimeoutSelectionResult(&ctx, event.result.result);
-                    } else if (event.result.launch_id == ctx.screensaverDialogId) {
-                        onScreensaverSelectionResult(&ctx, event.result.result);
-                    }
-                    lvgl_lock();
-                    updateTimeoutLabels(&ctx);
-                    lvgl_unlock();
-                    app_manager_stop(event.result.launch_id);
                     break;
                 default:
                     break;
@@ -552,6 +322,7 @@ int32_t appMain(int argc, char* argv[]) {
     }
 
     window_manager_remove(window);
+    persistIfUpdated(ctx);
     check(app_event_unsubscribe(&sub) == ERROR_NONE);
     task_event_group_destruct(&event_group);
 

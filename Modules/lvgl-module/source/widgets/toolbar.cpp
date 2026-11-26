@@ -5,6 +5,7 @@
 
 #include <lvgl/fonts.h>
 #include <lvgl/grid_navigation.h>
+#include <lvgl/icons/shared.h>
 #include <lvgl/insets.h>
 #include <lvgl/lvgl.h>
 #include <lvgl/theme.h>
@@ -15,6 +16,8 @@
 #include <tactility/drivers/pointer.h>
 #include <tactility/drivers/touch.h>
 #include <tactility/log.h>
+
+#include <cstring>
 
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 
@@ -47,6 +50,52 @@ typedef struct {
     uint8_t action_count;
     lv_event_cb_t nav_action_callback;
 } Toolbar;
+
+/** The large font when the title fits in it, else the regular font, in which it is cut off with an ellipsis when it doesn't fit */
+static void fitTitle(Toolbar* toolbar) {
+    lv_obj_t* label = toolbar->title_label;
+    const int32_t width = lv_obj_get_content_width(label);
+    if (width <= 0) {
+        // Not laid out yet: the size change fits it
+        return;
+    }
+    const lv_font_t* preferred = getToolbarFont(lvgl_theme_get_size());
+    const lv_font_t* regular = lvgl_get_text_font(FONT_SIZE_DEFAULT);
+    const lv_font_t* font = preferred;
+    if (preferred != regular) {
+        lv_point_t size;
+        const char* text = lv_label_get_text(label);
+        const int32_t letter_space = lv_obj_get_style_text_letter_space(label, LV_PART_MAIN);
+        lv_text_get_size(&size, text, preferred, letter_space, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (size.x > width) {
+            font = regular;
+        }
+    }
+    // Only depends on the width, so the resize that a new font causes doesn't change it again
+    if (lv_obj_get_style_text_font(label, LV_PART_MAIN) != font) {
+        lv_obj_set_style_text_font(label, font, LV_STATE_DEFAULT);
+        lv_obj_set_height(label, lv_font_get_line_height(font));
+    }
+}
+
+static void onTitleSizeChanged(lv_event_t* event) {
+    fitTitle(static_cast<Toolbar*>(lv_event_get_user_data(event)));
+}
+
+/** The keys always enter the toolbar at the close button, whatever side or row they came from */
+static void onToolbarFocused(lv_event_t* event) {
+    lv_indev_t* indev = lv_indev_active();
+    const lv_indev_type_t type = indev != nullptr ? lv_indev_get_type(indev) : LV_INDEV_TYPE_NONE;
+    if (type != LV_INDEV_TYPE_KEYPAD && type != LV_INDEV_TYPE_ENCODER) {
+        return;
+    }
+    lv_obj_t* obj = lv_event_get_current_target_obj(event);
+    auto* toolbar = reinterpret_cast<Toolbar*>(obj);
+    if (toolbar->close_button != nullptr && !lv_obj_is_hidden(toolbar->close_button) && lvgl_grid_navigation_get_focused(obj) != toolbar->close_button) {
+        lv_gridnav_set_focused(obj, toolbar->close_button, LV_ANIM_OFF);
+    }
+}
+
 
 static void toolbar_constructor(const lv_obj_class_t* class_p, lv_obj_t* obj);
 
@@ -108,19 +157,25 @@ lv_obj_t* lvgl_toolbar_create(lv_obj_t* parent, const char* title) {
     lv_obj_set_flex_align(obj, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     // The arrow keys move between the close button and the actions, and up and down leave the toolbar
     lvgl_grid_navigation_add(obj);
+    // Added after grid navigation's own handlers, so it has the last word on where the focus enters
+    lv_obj_add_event_cb(obj, onToolbarFocused, LV_EVENT_FOCUSED, nullptr);
 
     toolbar->close_button = create_action_button(obj, size);
     // A larger touch area than the visible button. LVGL only looks for a touched child inside the
     // toolbar, so the area never exceeds the toolbar's own height.
     lv_obj_set_ext_click_area(toolbar->close_button, getActionButtonSize(size) / 2);
-    toolbar->close_button_image = lv_image_create(toolbar->close_button);
+    toolbar->close_button_image = lv_label_create(toolbar->close_button);
+    lv_obj_set_style_text_font(toolbar->close_button_image, lvgl_get_shared_icon_default_font(), LV_STATE_DEFAULT);
     lv_obj_align(toolbar->close_button_image, LV_ALIGN_CENTER, 0, 0);
 
     toolbar->title_label = lv_label_create(obj);
     lv_obj_set_style_text_font(toolbar->title_label, getToolbarFont(size), LV_STATE_DEFAULT);
     lv_label_set_text(toolbar->title_label, title);
-    lv_label_set_long_mode(toolbar->title_label, LV_LABEL_LONG_MODE_SCROLL);
+    // One line, so a long title is cut off instead of wrapped
+    lv_obj_set_height(toolbar->title_label, lv_font_get_line_height(getToolbarFont(size)));
+    lv_label_set_long_mode(toolbar->title_label, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_flex_grow(toolbar->title_label, 1);
+    lv_obj_add_event_cb(toolbar->title_label, onTitleSizeChanged, LV_EVENT_SIZE_CHANGED, toolbar);
 
     lvgl_toolbar_set_nav_action(obj, LV_SYMBOL_CLOSE, &default_nav_action, nullptr);
 
@@ -139,6 +194,7 @@ lv_obj_t* lvgl_toolbar_create(lv_obj_t* parent, const char* title) {
 void lvgl_toolbar_set_title(lv_obj_t* obj, const char* title) {
     auto* toolbar = reinterpret_cast<Toolbar*>(obj);
     lv_label_set_text(toolbar->title_label, title);
+    fitTitle(toolbar);
 }
 
 void lvgl_toolbar_set_nav_action(lv_obj_t* obj, const char* icon, lv_event_cb_t callback, void* user_data) {
@@ -150,7 +206,13 @@ void lvgl_toolbar_set_nav_action(lv_obj_t* obj, const char* icon, lv_event_cb_t 
     if (callback != nullptr) {
         lv_obj_add_event_cb(toolbar->close_button, callback, LV_EVENT_SHORT_CLICKED, user_data);
     }
-    lv_image_set_src(toolbar->close_button_image, icon); // e.g. LV_SYMBOL_CLOSE
+    // The LVGL symbols are drawn with the shared icon font, which scales with the default font size
+    if (strcmp(icon, LV_SYMBOL_CLOSE) == 0) {
+        icon = LVGL_ICON_SHARED_CLOSE;
+    } else if (strcmp(icon, LV_SYMBOL_LEFT) == 0) {
+        icon = LVGL_ICON_SHARED_KEYBOARD_ARROW_LEFT;
+    }
+    lv_label_set_text(toolbar->close_button_image, icon);
 }
 
 static lv_obj_t* toolbar_add_button_action(lv_obj_t* obj, const char* imageOrButton, bool isImage, lv_event_cb_t callback, void* user_data) {

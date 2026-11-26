@@ -17,6 +17,7 @@
 #include <tactility/drivers/bluetooth_serial.h>
 #include <tactility/drivers/camera.h>
 #include <tactility/drivers/compass.h>
+#include <tactility/drivers/button.h>
 #include <tactility/drivers/display.h>
 #include <tactility/drivers/gpio_controller.h>
 #include <tactility/drivers/grove.h>
@@ -197,6 +198,7 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     DEFINE_MODULE_SYMBOL(file_system_unmount),
     DEFINE_MODULE_SYMBOL(file_system_is_mounted),
     DEFINE_MODULE_SYMBOL(file_system_get_path),
+    DEFINE_MODULE_SYMBOL(file_system_get_usage),
     DEFINE_MODULE_SYMBOL(file_system_for_each),
     DEFINE_MODULE_SYMBOL(file_system_for_each_mounted),
     // filesystem/file.h
@@ -226,7 +228,10 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     DEFINE_MODULE_SYMBOL(memory_free),
     DEFINE_MODULE_SYMBOL(memory_heap_free),
     DEFINE_MODULE_SYMBOL(memory_heap_total),
+    DEFINE_MODULE_SYMBOL(memory_heap_largest_block),
     DEFINE_MODULE_SYMBOL(memory_external_total),
+    DEFINE_MODULE_SYMBOL(memory_external_free),
+    DEFINE_MODULE_SYMBOL(memory_external_largest_block),
     // drivers/gpio_controller
     DEFINE_MODULE_SYMBOL(gpio_descriptor_acquire),
     DEFINE_MODULE_SYMBOL(gpio_descriptor_release),
@@ -234,6 +239,7 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     DEFINE_MODULE_SYMBOL(gpio_descriptor_get_level),
     DEFINE_MODULE_SYMBOL(gpio_descriptor_set_flags),
     DEFINE_MODULE_SYMBOL(gpio_descriptor_get_flags),
+    DEFINE_MODULE_SYMBOL(gpio_descriptor_has_flags),
     DEFINE_MODULE_SYMBOL(gpio_descriptor_get_native_pin_number),
     DEFINE_MODULE_SYMBOL(gpio_descriptor_get_pin_number),
     DEFINE_MODULE_SYMBOL(gpio_descriptor_get_owner_type),
@@ -299,6 +305,15 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     DEFINE_MODULE_SYMBOL(imu_read_gyro),
     DEFINE_MODULE_SYMBOL(imu_read_temperature),
     DEFINE_MODULE_SYMBOL(IMU_TYPE),
+    // drivers/button
+    DEFINE_MODULE_SYMBOL(button_emit_event),
+    DEFINE_MODULE_SYMBOL(button_is_pressed),
+    DEFINE_MODULE_SYMBOL(button_subscribe),
+    DEFINE_MODULE_SYMBOL(button_unsubscribe),
+    DEFINE_MODULE_SYMBOL(button_poll),
+    DEFINE_MODULE_SYMBOL(button_callback_add),
+    DEFINE_MODULE_SYMBOL(button_callback_remove),
+    DEFINE_MODULE_SYMBOL(BUTTON_TYPE),
     // drivers/keyboard
     DEFINE_MODULE_SYMBOL(keyboard_read_key),
     DEFINE_MODULE_SYMBOL(KEYBOARD_TYPE),
@@ -707,6 +722,7 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     // properties_file
     DEFINE_MODULE_SYMBOL(properties_file_open),
     DEFINE_MODULE_SYMBOL(properties_file_close),
+    DEFINE_MODULE_SYMBOL(properties_file_discard),
     DEFINE_MODULE_SYMBOL(properties_file_has),
     DEFINE_MODULE_SYMBOL(properties_file_get),
     DEFINE_MODULE_SYMBOL(properties_file_set),

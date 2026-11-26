@@ -132,6 +132,8 @@ shared_symbol_code_point_names = [
     "add",
     "apps",
     "area_chart", # System Info
+    "pause", # System Info tasks
+    "radio_button_unchecked", # System Info tasks
     "app_registration", # App Settings app
     "calendar_month",
     "cable",
@@ -155,12 +157,20 @@ shared_symbol_code_point_names = [
     "info", # System Info
     "image", # Files app
     "keyboard_arrow_up",
+    "keyboard_arrow_down",
+    "keyboard_arrow_left",
+    "keyboard_arrow_right",
     "lightbulb",
     "language", # Globe
     "lists", # Chat app toolbar
     "list_alt", # Settings apps: opens a selection dialog
     "hourglass", # App Hub: an operation for the app is pending
     "mail",
+    "notifications",
+    "notifications_unread", # System bars: a notification arrived that was not looked at yet
+    "push_pin", # Notifications: a sticky notification
+    "volume_up", # System menu: speaker volume
+    "volume_off",
     "menu",
     "memory", # System Info
     "mop",
@@ -170,6 +180,8 @@ shared_symbol_code_point_names = [
     "palette",
     "person_remove", # Mesh: remove a contact or leave a channel
     "power_settings_new", # Power off for T-Lora Pager
+    "bedtime", # System menu: sleep
+    "mode_standby", # System menu: suspend
     "refresh", # e.g. App Hub reload button
     "search",
     "select_window_2", # System Info

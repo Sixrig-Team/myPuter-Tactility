@@ -1,9 +1,9 @@
 #include "SimulatorProfile.h"
 #include "drivers/sdl_display.h"
-#include "lv_conf.h"
 
 #include <app/manager.h>
 
+#include <lvgl/devices/display.h>
 #include <lvgl/theme.h>
 
 #include <tactility/device.h>
@@ -14,6 +14,7 @@
 #include <tactility/module.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 constexpr auto* TAG = "Simulator";
@@ -21,11 +22,15 @@ constexpr auto* TAG = "Simulator";
 extern "C" {
 
 extern Driver sdl_display_driver;
+extern Driver sdl_backlight_driver;
+extern Driver sdl_audio_driver;
 extern Driver sdl_touch_driver;
 extern Driver sdl_keyboard_driver;
 
 static Driver* const simulator_drivers[] = {
     &sdl_display_driver,
+    &sdl_backlight_driver,
+    &sdl_audio_driver,
     &sdl_touch_driver,
     &sdl_keyboard_driver,
     nullptr
@@ -38,6 +43,8 @@ static Driver* const simulator_drivers[] = {
 // it's available below.
 static SdlDisplayConfig sdl_display_config = {};
 static Device sdl_display_device {};
+static Device sdl_backlight_device {};
+static Device sdl_audio_device {};
 static Device sdl_pointer_device {};
 static Device sdl_keyboard_device {};
 
@@ -89,10 +96,8 @@ static void on_root_started(Device* device, DeviceEvent event, void* context) {
     }
 
     const auto& profile = simulator::getProfile(simulator::getActiveProfileIndex());
-    const auto width = static_cast<uint16_t>(profile.width * LV_DPI_DEF / profile.dpi);
-    const auto height = static_cast<uint16_t>(profile.height * LV_DPI_DEF / profile.dpi);
-    const uint16_t short_side = std::min(width, height);
-    const uint16_t long_side = std::max(width, height);
+    const uint16_t short_side = std::min(profile.width, profile.height);
+    const uint16_t long_side = std::max(profile.width, profile.height);
     sdl_display_config = {
         profile.portrait ? short_side : long_side,
         profile.portrait ? long_side : short_side,
@@ -100,6 +105,11 @@ static void on_root_started(Device* device, DeviceEvent event, void* context) {
     };
 
     construct_add_start(&sdl_display_device, device, "display0", &sdl_display_config, "tactility,sdl-display");
+    // A monochrome display has no backlight to dim
+    if (!profile.mono) {
+        construct_add_start(&sdl_backlight_device, &sdl_display_device, "backlight0", nullptr, "tactility,sdl-backlight");
+    }
+    construct_add_start(&sdl_audio_device, device, "audio0", nullptr, "tactility,sdl-audio");
     if (profile.touch) {
         construct_add_start(&sdl_pointer_device, device, "touch0", nullptr, "tactility,sdl-touch");
     }
@@ -114,6 +124,13 @@ static error_t start() {
     simulator::initActiveProfile();
     const auto& profile = simulator::getProfile(simulator::getActiveProfileIndex());
     lvgl_theme_set_default_density(profile.uiSpacing, profile.uiSize);
+    // The display has the resolution and the dpi of the device, so the layout is the same as on the device
+    lvgl_display_set_default_dpi(profile.dpi);
+    lvgl_theme_set_default_font_size(profile.fontSize);
+    lvgl_theme_set_launcher_scales(
+        static_cast<uint16_t>(std::lround(profile.launcherIconSizeScale * 100)),
+        static_cast<uint16_t>(std::lround(profile.launcherIconSpacingScale * 100))
+    );
     error_t error = app_manager_add(&simulator::profileAppManifest);
     if (error != ERROR_NONE) {
         return error;

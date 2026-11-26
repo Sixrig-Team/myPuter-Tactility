@@ -22,6 +22,12 @@
 constexpr auto* TAG = "lvgl_display";
 
 // The themes are generated with LSS from Modules/lvgl-module/themes/*.lss
+static uint16_t default_dpi = 0;
+
+extern "C" void lvgl_display_set_default_dpi(uint16_t dpi) {
+    default_dpi = dpi;
+}
+
 static void lvgl_display_apply_theme(lv_display_t* disp, struct Device* device, lv_color_format_t color_format) {
     bool is_mono_display = color_format == LV_COLOR_FORMAT_I1 || color_format == LV_COLOR_FORMAT_L8;
     // Slow-refresh panels (e-paper) can't show animations
@@ -76,8 +82,8 @@ static void* lvgl_display_alloc_buffer(size_t size_bytes, bool prefer_external_r
     // DMA2D/PPA coherency on some targets - see sdkconfig's CONFIG_LV_DRAW_BUF_ALIGN). A buffer
     // allocated less strictly than that fails lv_display_set_buffers()'s alignment assert, which
     // is configured to LV_ASSERT_HANDLER (while(1);) rather than a clean abort - i.e. a silent hang.
-    // MALLOC_CAP_DMA is scarce internal RAM - skip it for displays that don't DMA directly from
-    // this buffer (see prefer_external_ram_buffer). Dropping MALLOC_CAP_DMA alone isn't enough to
+    // MALLOC_CAP_DMA is scarce internal RAM - skip it when the buffer is not DMAed directly
+    // (see prefer_external_ram). Dropping MALLOC_CAP_DMA alone isn't enough to
     // land in PSRAM though: MALLOC_CAP_8BIT alone is still satisfied by internal RAM, so
     // MALLOC_CAP_SPIRAM must be requested explicitly (confirmed on real hardware).
     uint32_t caps = prefer_external_ram ? (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : (MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
@@ -485,6 +491,10 @@ error_t lvgl_display_add(struct Device* device, const struct LvglDisplayConfig* 
         lvgl_display_free_buffer(ctx->rotate_buf);
         delete wrapper;
         return ERROR_OUT_OF_MEMORY;
+    }
+
+    if (default_dpi != 0) {
+        lv_display_set_dpi(disp, default_dpi);
     }
 
     lvgl_display_apply_theme(disp, device, lv_color_format);
