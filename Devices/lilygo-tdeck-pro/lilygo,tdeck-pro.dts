@@ -1,9 +1,8 @@
 /dts-v1/;
 
+/include/ "dts/esp32s3.dtsi"
+
 #include <tactility/bindings/root.h>
-#include <tactility/bindings/esp32_ble.h>
-#include <tactility/bindings/esp32_wifi_pinned.h>
-#include <tactility/bindings/esp32_gpio.h>
 #include <tactility/bindings/esp32_usbhost.h>
 #include <tactility/bindings/esp32_i2c_master.h>
 #include <tactility/bindings/esp32_spi.h>
@@ -17,26 +16,13 @@
 #include <bindings/tca8418.h>
 #include <bindings/bq25896.h>
 #include <bindings/sx1262.h>
-#include <gps_generic/bindings.h>
+#include <gps_uart/bindings.h>
 
 // Reference for V1.0 (not V1.1!): https://github.com/Xinyuan-LilyGO/T-Deck-Pro/tree/HD-V1-250326
 // lib/TDeckMaxBoard/src/TDeckMaxBoard.h, docs/pinmap.md
 / {
 	compatible = "root";
 	model = "LilyGO T-Deck Pro";
-
-	wifi0 {
-		compatible = "espressif,esp32-wifi-pinned";
-	};
-
-	ble0 {
-		compatible = "espressif,esp32-ble";
-	};
-
-	gpio0 {
-		compatible = "espressif,esp32-gpio";
-		gpio-count = <49>;
-	};
 
 	i2c0 {
 		compatible = "espressif,esp32-i2c-master";

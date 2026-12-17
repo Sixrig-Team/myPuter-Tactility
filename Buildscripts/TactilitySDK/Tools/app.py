@@ -7,6 +7,7 @@ import shutil
 import sys
 import subprocess
 import tarfile
+import unicodedata
 
 import _device_host
 import extract_texts
@@ -45,6 +46,7 @@ def print_help():
     print("  build                          Build the app. Optionally specify a platform.")
     print("    Supported platforms are lower case. Example: esp32s3")
     print("    Supported platforms are read from manifest.properties (target.platforms=all for every installed SDK platform)")
+    print("    Without a platform, the platforms that this computer can't build are skipped with a warning")
     print("    Parameters:")
     print("      (optional) --architecture [input], -a [input]")
     print("")
@@ -113,7 +115,8 @@ def exit_with_error(message):
 
 def read_properties_file(path):
     properties = {}
-    with open(path, "r") as file:
+    # Translated values aren't ASCII
+    with open(path, "r", encoding="utf-8") as file:
         for line in file:
             stripped = line.strip()
             if not stripped or stripped.startswith("#"):
@@ -299,7 +302,11 @@ def validate_environment(platforms):
 #region Manifest
 
 def read_manifest():
-    return read_properties_file("manifest.properties")
+    manifest = read_properties_file("manifest.properties")
+    # Without target.sdk, tt chose the SDK from tactility.properties of the project
+    if "target.sdk" not in manifest and tt_sdk_version is not None:
+        manifest["target.sdk"] = tt_sdk_version
+    return manifest
 
 def is_v3_manifest(manifest):
     return manifest.get("manifest.version") == "0.3"
@@ -336,11 +343,62 @@ def validate_manifest(manifest):
                 if key not in manifest:
                     exit_with_error(f"Invalid manifest format: {key} not found")
             index += 1
+        validate_translated_names(manifest)
+        validate_translated_descriptions(manifest)
     else:
         for key in ("app.id", "app.version.name", "app.version.code", "app.name"):
             if key not in manifest:
                 exit_with_error(f"Invalid manifest format: {key} not found")
     validate_sdk_compatibility(manifest["target.sdk"])
+
+# The size of an app name in the firmware (APP_MANIFEST_NAME_LENGTH), in UTF-8 bytes
+APP_NAME_MAX_BYTES = 32
+
+# The width of a text in columns: Chinese, Japanese and Korean characters are twice as wide
+def display_width(text):
+    return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text)
+
+# Translated app names are optional: "app.N.name.<locale>", like "app.0.name.de-DE" (see app_package_manifest_get_localised_name()).
+# The firmware ignores an invalid one, so they're checked here. Keep them short: a launcher tile shows about 10 characters.
+def validate_translated_names(manifest):
+    for key, value in manifest.items():
+        match = re.fullmatch(r"app\.(\d+)\.name\.(.+)", key)
+        if match is None:
+            continue
+        if f"app.{match.group(1)}.id" not in manifest:
+            exit_with_error(f"Invalid manifest format: {key} belongs to no app")
+        if not is_valid_locale(match.group(2)):
+            exit_with_error(f"Invalid manifest format: {key} has no locale like de or de-DE")
+        if not value or any(ord(c) < 32 or 127 <= ord(c) < 160 for c in value):
+            exit_with_error(f"Invalid manifest format: {key} is empty or has control characters")
+        if len(value.encode("utf-8")) > APP_NAME_MAX_BYTES:
+            exit_with_error(f"Invalid manifest format: {key} is {len(value.encode('utf-8'))} bytes, at most {APP_NAME_MAX_BYTES} are allowed")
+        english = manifest.get(f"app.{match.group(1)}.name", "")
+        if display_width(value) > max(display_width(english), 12):
+            print_warning(f"{key} \"{value}\" is wider than the name \"{english}\": a launcher tile cuts off long names")
+
+# The length of "description.short" in the app catalog, in characters
+SHORT_DESCRIPTION_MAX_LENGTH = 32
+
+def is_valid_locale(locale):
+    return re.fullmatch(r"[a-z]{2,3}(-[A-Z]{2})?", locale) is not None
+
+# The package name and descriptions are optional too: "name.<locale>", "description.<locale>" and "description.short.<locale>".
+# Only the app catalog (App Hub) shows them, so they follow its limits.
+def validate_translated_descriptions(manifest):
+    for key, value in manifest.items():
+        match = re.fullmatch(r"(name|description\.short|description)\.(.+)", key)
+        if match is None or match.group(2) == "short":
+            continue
+        base, locale = match.groups()
+        if not is_valid_locale(locale):
+            exit_with_error(f"Invalid manifest format: {key} has no locale like de or de-DE")
+        if not value or any(ord(c) < 32 or 127 <= ord(c) < 160 for c in value):
+            exit_with_error(f"Invalid manifest format: {key} is empty or has control characters")
+        if base == "name" and len(value.encode("utf-8")) > APP_NAME_MAX_BYTES:
+            exit_with_error(f"Invalid manifest format: {key} is {len(value.encode('utf-8'))} bytes, at most {APP_NAME_MAX_BYTES} are allowed")
+        if base == "description.short" and len(value) > SHORT_DESCRIPTION_MAX_LENGTH:
+            exit_with_error(f"Invalid manifest format: {key} is {len(value)} characters, at most {SHORT_DESCRIPTION_MAX_LENGTH} are allowed")
 
 # Maps each binary this app builds to the directory its own CMake project lives in. A v2
 # manifest always describes exactly one app, built at the app's own root (see
@@ -466,6 +524,101 @@ def get_posix_build_env(sdk_dir):
     env["TACTILITY_SDK_PATH"] = sdk_dir
     return env
 
+# The app project folder, which a containerized build mounts
+project_root = None
+
+def get_host_posix_platform():
+    machine = os.uname().machine
+    return f"macos-{machine}" if sys.platform == "darwin" else f"linux-{machine}"
+
+def get_container_recipe_dir(sdk_dir):
+    return os.path.join(sdk_dir, "Toolchain")
+
+# A POSIX SDK with a container recipe cross-compiles apps for a platform other than this computer
+def needs_container(sdk_dir, platform):
+    return platform != get_host_posix_platform() and os.path.isfile(os.path.join(get_container_recipe_dir(sdk_dir), "Containerfile"))
+
+def get_container_engine():
+    for engine in ("podman", "docker"):
+        if shutil.which(engine) is not None:
+            return engine
+    return None
+
+def ensure_container_image(engine, sdk_dir, version, platform):
+    image = f"tactility-sdk-{platform}:{version}"
+    inspect_result = subprocess.run([engine, "image", "inspect", image], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if inspect_result.returncode == 0:
+        return image
+    print_status_busy(f"Creating the {platform} build container")
+    # The recipe builds the image for the architecture of the platform (linux-aarch64 -> aarch64)
+    architecture = platform.removeprefix("linux-")
+    build_script = os.path.join(get_container_recipe_dir(sdk_dir), "build-image.sh")
+    build_result = subprocess.run(["sh", build_script, engine, architecture, image], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if build_result.returncode != 0:
+        print(build_result.stdout.decode("UTF-8"), end="")
+        print_status_error(f"Creating the {platform} build container")
+        return None
+    print_status_success(f"Creating the {platform} build container")
+    return image
+
+def get_container_project_path():
+    """The folder that a containerized build mounts: the git repository of the project, as an app can use sources
+    outside its own folder (e.g. a library of the repository at ../../Libraries), else the project folder"""
+    project_path = os.path.abspath(project_root or os.getcwd())
+    try:
+        result = subprocess.run(["git", "-C", project_path, "rev-parse", "--show-toplevel"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    except OSError:
+        return project_path
+    repository_path = result.stdout.strip()
+    if result.returncode != 0 or not repository_path:
+        return project_path
+    return os.path.abspath(repository_path)
+
+def wrap_in_container(engine, image, sdk_dir, command):
+    # The folders keep their paths in the container, so the paths in the CMake cache stay valid
+    # SELinux: shared labels, as the repository and the SDK are also used by other builds
+    selinux = os.path.isdir("/sys/fs/selinux")
+    project_path = get_container_project_path()
+    sdk_path = os.path.abspath(sdk_root_path)
+    mounts = ["-v", f"{project_path}:{project_path}{':z' if selinux else ''}"]
+    if sdk_path != project_path and not sdk_path.startswith(project_path + os.sep):
+        mounts += ["-v", f"{sdk_path}:{sdk_path}{':z' if selinux else ''}"]
+    # The build runs as the user, so the files that it writes stay theirs
+    user = ["--user", f"{os.getuid()}:{os.getgid()}"]
+    if engine == "podman":
+        user.append("--userns=keep-id")
+    environment = ["-e", f"TACTILITY_SDK_PATH={sdk_dir}", "-e", "HOME=/tmp"]
+    return [engine, "run", "--rm", *mounts, "-w", os.getcwd(), *user, *environment, image, *command]
+
+def get_unbuildable_reason(version, platform):
+    """@return why this computer can't build the platform, e.g. "requires podman or docker", or None when it can"""
+    if not is_host_platform(platform):
+        return "requires ESP-IDF: activate it with $IDF_PATH/export.sh" if os.environ.get("IDF_PATH") is None else None
+    sdk_dir = get_sdk_dir(version, platform)
+    # Without a container recipe, the compiler of this computer builds the app, which only works for its own platform:
+    # macos-arm64 built on Linux would be a Linux binary in a macOS folder
+    if platform != get_host_posix_platform() and not needs_container(sdk_dir, platform):
+        return f"requires a {platform} computer"
+    if needs_container(sdk_dir, platform) and get_container_engine() is None:
+        return "requires podman or docker on this computer"
+    return None
+
+def select_buildable_platforms(version, platforms):
+    """The platforms that this computer can build. The others are skipped with a warning.
+    @return the buildable platforms and the skipped ones"""
+    buildable = []
+    skipped = []
+    for platform in platforms:
+        reason = get_unbuildable_reason(version, platform)
+        if reason is None:
+            buildable.append(platform)
+        else:
+            print_warning(f"Skipping {platform}: building it {reason}")
+            skipped.append(platform)
+    if not buildable:
+        exit_with_error(f"This computer can't build any of the platforms {', '.join(platforms)}")
+    return buildable, skipped
+
 def build_posix(version, platform, skip_build):
     sdk_dir = get_sdk_dir(version, platform)
     if verbose:
@@ -476,6 +629,19 @@ def build_posix(version, platform, skip_build):
     cmake_path = get_cmake_path(platform)
     print_status_busy(f"Building {platform}")
     configure_command = ["cmake", "-S", ".", "-B", cmake_path, "-G", "Ninja"]
+    build_command = ["cmake", "--build", cmake_path]
+    reason = get_unbuildable_reason(version, platform)
+    if reason is not None:
+        print_status_error(f"Building {platform} {reason}")
+        return False
+    if needs_container(sdk_dir, platform):
+        engine = get_container_engine()
+        image = ensure_container_image(engine, sdk_dir, version, platform)
+        if image is None:
+            return False
+        toolchain_file = os.path.join(get_container_recipe_dir(sdk_dir), "toolchain.cmake")
+        configure_command = wrap_in_container(engine, image, sdk_dir, configure_command + [f"-DCMAKE_TOOLCHAIN_FILE={toolchain_file}"])
+        build_command = wrap_in_container(engine, image, sdk_dir, build_command)
     if verbose:
         print(f"Running command: {' '.join(configure_command)}")
     configure_result = subprocess.run(configure_command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -483,7 +649,6 @@ def build_posix(version, platform, skip_build):
         print(configure_result.stdout.decode("UTF-8"), end="")
         print_status_error(f"Configuring {platform}")
         return False
-    build_command = ["cmake", "--build", cmake_path]
     if verbose:
         print(f"Running command: {' '.join(build_command)}")
     with subprocess.Popen(build_command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as process:
@@ -502,15 +667,8 @@ def build_all(version, platforms, skip_build):
         if is_host_platform(platform):
             if not build_posix(version, platform, skip_build):
                 return False
-        # First build command must be "idf.py build", otherwise it fails to execute "idf.py elf"
-        # We check if the ELF file exists and run the correct command
-        # This can lead to code caching issues, so sometimes a clean build is required
-        elif find_elf_file(platform) is None:
-            if not build_first(version, platform, skip_build):
-                return False
-        else:
-            if not build_consecutively(version, platform, skip_build):
-                return False
+        elif not build_esp(version, platform, skip_build):
+            return False
     return True
 
 # Always passed, because a -D value persists in CMakeCache.txt
@@ -539,46 +697,8 @@ def wait_for_process(process):
             buffer.append(decoded_line)
     return buffer
 
-# The first build must call "idf.py build" and consecutive builds must call "idf.py elf" as it finishes faster.
-# The problem is that the "idf.py build" always results in an error, even though the elf file is created.
-# The solution is to suppress the error if we find that the elf file was created.
-def build_first(version, platform, skip_build):
-    sdk_dir = get_sdk_dir(version, platform)
-    if verbose:
-        print(f"Using SDK at {sdk_dir}")
-    os.environ["TACTILITY_SDK_PATH"] = sdk_dir
-    copy_sdk_sdkconfig(version, platform)
-    elf_path = find_elf_file(platform)
-    # Remove previous elf file: re-creation of the file is used to measure if the build succeeded,
-    # as the actual build job will always fail due to technical issues with the elf cmake script
-    if elf_path is not None:
-        os.remove(elf_path)
-    if skip_build:
-        return True
-    print(f"Building first {platform} build")
-    cmake_path = get_cmake_path(platform)
-    print_status_busy(f"Building {platform} ELF")
-    shell_needed = sys.platform == "win32"
-    build_command = ["idf.py", "-B", cmake_path, "-D", get_ccache_define(), "build"]
-    if verbose:
-        print(f"Running command: {' '.join(build_command)}")
-    with subprocess.Popen(build_command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, shell=shell_needed) as process:
-        build_output = wait_for_process(process)
-        # The return code is never expected to be 0 due to a bug in the elf cmake script, but we keep it just in case
-        if process.returncode == 0:
-            print(f"{shell_color_green}Building for {platform} ✅{shell_color_reset}")
-            return True
-        else:
-            if find_elf_file(platform) is None:
-                for line in build_output:
-                    print(line, end="")
-                print_status_error(f"Building {platform} ELF")
-                return False
-            else:
-                print_status_success(f"Building {platform} ELF")
-                return True
-
-def build_consecutively(version, platform, skip_build):
+# Builds only the "elf" target: the ESP-IDF application image of the project can't be linked and isn't needed
+def build_esp(version, platform, skip_build):
     sdk_dir = get_sdk_dir(version, platform)
     if verbose:
         print(f"Using SDK at {sdk_dir}")
@@ -607,11 +727,16 @@ def build_consecutively(version, platform, skip_build):
 
 #region Packaging
 
-def package_intermediate_manifest(target_path):
+def package_intermediate_manifest(target_path, manifest):
     if not os.path.isfile("manifest.properties"):
         print_error("manifest.properties not found")
         return False
-    shutil.copy("manifest.properties", os.path.join(target_path, "manifest.properties"))
+    target_manifest_path = os.path.join(target_path, "manifest.properties")
+    shutil.copy("manifest.properties", target_manifest_path)
+    # The package always names the SDK that it was built with
+    if "target.sdk" not in read_properties_file("manifest.properties"):
+        with open(target_manifest_path, "a", encoding="utf-8") as file:
+            file.write(f"\ntarget.sdk={manifest['target.sdk']}\n")
     return True
 
 def get_artifact_extension(platform):
@@ -680,7 +805,7 @@ def package_intermediate(platforms, manifest):
     if os.path.isdir(target_path):
         shutil.rmtree(target_path)
     os.makedirs(target_path, exist_ok=True)
-    if not package_intermediate_manifest(target_path):
+    if not package_intermediate_manifest(target_path, manifest):
         return False
     if not package_intermediate_binaries(target_path, platforms, manifest):
         return False
@@ -716,16 +841,24 @@ def build_action(manifest, arguments):
     platform_arg = arguments.get("platform")
     skip_build = arguments.has("skip-build")
     platforms_to_build = get_manifest_target_platforms(manifest, platform_arg)
-    # Environment validation
-    validate_environment(platforms_to_build)
+    # Environment validation. Without a platform argument, a platform that needs ESP-IDF is skipped instead.
+    validate_environment(platforms_to_build if platform_arg else [])
 
     sdk_version = manifest["target.sdk"]
     validate_sdks(platforms_to_build, sdk_version)
 
+    # A requested platform must be built (an error otherwise), the platforms of the manifest when this computer can.
+    # The package then has the binaries of the platforms that were built.
+    skipped_platforms = []
+    if not platform_arg:
+        platforms_to_build, skipped_platforms = select_buildable_platforms(sdk_version, platforms_to_build)
+
     # A multi-binary app builds each of its binaries in its own subdirectory as an independent
     # CMake project; a single-binary app has exactly one binary, built at the app root
     # ("." from get_binary_dirs()), matching the tool's original single-binary behavior exactly.
+    global project_root
     original_cwd = os.getcwd()
+    project_root = original_cwd
     for binary, directory in get_binary_dirs(manifest):
         os.chdir(directory)
         try:
@@ -738,6 +871,8 @@ def build_action(manifest, arguments):
     if not skip_build:
         if not package_all(manifest, platforms_to_build):
             return False
+    if skipped_platforms:
+        print_warning(f"The package has no binaries for {', '.join(skipped_platforms)}, which this computer can't build")
     return True
 
 def translations_action():

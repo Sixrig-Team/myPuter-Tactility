@@ -1,29 +1,46 @@
 #include <Tactility/app/boot/BootInit.h>
 
 #include <algorithm>
+#include <sys/stat.h>
 
 #include "Tactility/network/NtpPrivate.h"
+#include "Tactility/settings/LastKnownTime.h"
 #include "Tactility/settings/TimePrivate.h"
 
+#include <tactility/check.h>
 #include <tactility/delay.h>
 #include <tactility/drivers/backlight.h>
 #include <tactility/drivers/display.h>
 #include <tactility/paths.h>
-#include <tactility/drivers/power_supply.h>
+#include <tactility/power.h>
 #include <tactility/drivers/vibration.h>
+#include <tactility/safe_mode.h>
 #include <tactility/log.h>
+#include <tactility/memory.h>
 #include <tactility/system_event.h>
 #include <tactility/time.h>
+#include <tactility/Memory.hpp>
+
+#include <lvgl.h>
+#include <lvgl/lvgl.h>
+#include <lvgl_window_manager/system_bars.h>
+#include <lvgl_window_manager/window_manager.h>
 
 #include <app/manager.h>
+#include <app/scheduler.h>
+#include <localisation/tr.h>
 #include <notification/notification.h>
 #include <app/manifest.h>
 #include <app/start.h>
 
 #include <Tactility/PanicHandler.h>
 #include <Tactility/TactilityPrivate.h>
+#include <Tactility/i18n/Localisation.h>
 #include <Tactility/app/boot/BootScreen.h>
 #include <Tactility/app/boot/BootScripts.h>
+#include <Tactility/app/launcher/FirmwareUpdateResult.h>
+#include <Tactility/app/launcher/LauncherMode.h>
+#include <Tactility/file/File.h>
 #include <generated_assets.h>
 #include <Tactility/hal/usb/Usb.h>
 #include <Tactility/hal/usb/UsbHost.h>
@@ -49,8 +66,76 @@ namespace tt::app::boot {
 
 constexpr auto* TAG = "Boot";
 constexpr auto* DEFAULT_LAUNCHER_ID = "tactility.launcher";
+constexpr auto* BOOT_APP_ID = "tactility.boot";
 
 namespace {
+
+/** The logo of the boot screen, which is shown again with LVGL while the data of the launcher loads */
+struct LvglLogo {
+    /** The data of a custom logo, empty for a built-in one */
+    std::unique_ptr<uint8_t[]> customData;
+    BootLogo logo;
+    lv_image_dsc_t image {};
+    WindowId window = 0;
+};
+
+LvglLogo& lvglLogo() {
+    static LvglLogo* instance = tt::newObject<LvglLogo>();
+    check(instance != nullptr);
+    return *instance;
+}
+
+bool getPngSize(const BootLogo& logo, uint32_t& width, uint32_t& height);
+
+/** Like the boot screen: the logo at its own size, centered on a black background */
+void createLogoWidgets(lv_obj_t* parent, void*) {
+    system_bars_set_statusbar_visible(false);
+    lv_obj_set_style_bg_color(parent, lv_color_black(), LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(parent, LV_OPA_COVER, LV_STATE_DEFAULT);
+    auto& state = lvglLogo();
+    if (state.logo.data == nullptr) {
+        return;
+    }
+    state.image.header.magic = LV_IMAGE_HEADER_MAGIC;
+    state.image.header.cf = LV_COLOR_FORMAT_RAW;
+    state.image.data = state.logo.data;
+    state.image.data_size = static_cast<uint32_t>(state.logo.size);
+    auto* image = lv_image_create(parent);
+    lv_image_set_src(image, &state.image);
+    uint32_t width = 0;
+    uint32_t height = 0;
+    if (!getPngSize(state.logo, width, height)) {
+        lv_obj_center(image);
+        return;
+    }
+    // At the screen position of BootScreen::draw(), which centers the logo by rounding down. Relative to the
+    // content of the window, which needn't start at the top left of the screen.
+    lv_display_t* display = lv_obj_get_display(parent);
+    const auto screen_width = lv_display_get_horizontal_resolution(display);
+    const auto screen_height = lv_display_get_vertical_resolution(display);
+    const int left = static_cast<int>((screen_width - static_cast<int>(width)) * 0.5f);
+    const int top = static_cast<int>((screen_height - static_cast<int>(height)) * 0.5f);
+    lv_obj_update_layout(parent);
+    lv_area_t content;
+    lv_obj_get_content_coords(parent, &content);
+    lv_obj_set_ignore_layout(image, true);
+    lv_obj_set_pos(image, left - content.x1, top - content.y1);
+    // A logo that is larger than the window must not make it scroll
+    lv_obj_set_scrollable(parent, false);
+}
+
+void destroyLogoWidgets(void*) {
+    system_bars_set_statusbar_visible(true);
+}
+
+/**
+ * Rasterizes the icons of the launcher, so it shows them right away. Runs on the boot task, as rasterizing needs more
+ * stack than the file operations task has.
+ */
+void loadLauncherIcons() {
+    launcher::loadPackageIcons(nullptr);
+    launcher::loadSettingsIcons(nullptr);
+}
 
 /** Reads the size from the IHDR chunk of a PNG image */
 bool getPngSize(const BootLogo& logo, uint32_t& width, uint32_t& height) {
@@ -94,6 +179,40 @@ BootLogo getLogo(const BootScreen& screen) {
         { asset_boot_logo_medium_png, asset_boot_logo_medium_png_SIZE },
         { asset_boot_logo_large_png, asset_boot_logo_large_png_SIZE }
     });
+}
+
+/** Larger images would take long to decode, and to load at boot */
+constexpr size_t MAX_CUSTOM_LOGO_SIZE = 512 * 1024;
+
+/**
+ * Reads the custom logo from boot.png in the data path.
+ * @param[out] data holds the PNG data of the returned logo
+ * @return the custom logo, or an empty one when there is none
+ */
+BootLogo loadCustomLogo(std::unique_ptr<uint8_t[]>& data) {
+    char path[128];
+    if (paths_get_data_path(path, sizeof(path)) != ERROR_NONE) {
+        return {};
+    }
+    const auto file_path = std::string(path) + "/boot.png";
+    struct stat file_stat {};
+    if (stat(file_path.c_str(), &file_stat) != 0) {
+        return {};
+    }
+    // The read aborts when there isn't enough memory, so files that don't fit are skipped
+    const auto file_size = static_cast<size_t>(file_stat.st_size);
+    const size_t largest_block = std::max(memory_heap_largest_block(), memory_external_largest_block());
+    if (file_size > MAX_CUSTOM_LOGO_SIZE || (largest_block != 0 && file_size > largest_block)) {
+        LOG_W(TAG, "Skipped %s, which is too large (%u bytes)", file_path.c_str(), static_cast<unsigned>(file_size));
+        return {};
+    }
+    size_t size = 0;
+    data = file::readBinary(file_path, size);
+    if (data == nullptr) {
+        LOG_E(TAG, "Failed to read %s", file_path.c_str());
+        return {};
+    }
+    return { data.get(), size };
 }
 
 BootLogo getUsbLogo(const BootScreen& screen) {
@@ -184,6 +303,10 @@ void waitForMinimalSplashDuration(TickType_t startTime) {
 }
 
 std::string getLauncherAppId() {
+    if (safe_mode_is_active()) {
+        return DEFAULT_LAUNCHER_ID;
+    }
+
     settings::BootSettings boot_properties;
     // When boot.properties hasn't been overridden, return default
     if (!settings::loadBootSettings(boot_properties)) {
@@ -208,35 +331,23 @@ std::string getLauncherAppId() {
 }
 
 void reboot() {
+    const error_t error = power_request(POWER_ACTION_RESTART, 0);
+    if (error != ERROR_NONE) {
+        LOG_E(TAG, "Reboot failed: %s", error_to_string(error));
 #ifdef ESP_PLATFORM
-    esp_restart();
-#else
-    LOG_W(TAG, "Reboot is not supported on this platform");
+        // Boot must not continue past a fatal error
+        esp_restart();
 #endif
+    }
 }
 
 bool isPowerOffSupported() {
-    bool supported = false;
-    device_for_each_of_type(&POWER_SUPPLY_TYPE, &supported, [](Device* device, void* context) {
-        if (device_is_ready(device) && power_supply_supports_power_off(device)) {
-            *static_cast<bool*>(context) = true;
-            return false;
-        }
-        return true;
-    });
-    return supported;
+    return power_is_supported(POWER_ACTION_POWER_OFF);
 }
 
-/** @return false when no power supply could power off the system */
+/** @return false when the system could not power off */
 bool powerOff() {
-    bool succeeded = false;
-    device_for_each_of_type(&POWER_SUPPLY_TYPE, &succeeded, [](Device* device, void* context) {
-        if (device_is_ready(device) && power_supply_supports_power_off(device) && power_supply_power_off(device) == ERROR_NONE) {
-            *static_cast<bool*>(context) = true;
-        }
-        return true;
-    });
-    return succeeded;
+    return power_request(POWER_ACTION_POWER_OFF, 0) == ERROR_NONE;
 }
 
 /** Offers reboot and power off, or only a reboot when the device can't power off */
@@ -245,7 +356,7 @@ void showMessageAndRebootOrPowerOff(BootScreen& screen, const std::vector<std::s
     LOG_I(TAG, "Power off supported: %d", static_cast<int>(power_off_supported));
     if (!power_off_supported) {
         auto with_prompt = lines;
-        with_prompt.push_back(getInputPrompt("reboot"));
+        with_prompt.push_back(getInputPrompt(bootTr(tr_noop("Press any key to reboot")), bootTr(tr_noop("Touch the screen to reboot"))));
         screen.show({}, with_prompt);
         waitForInput();
         reboot();
@@ -262,7 +373,7 @@ void showMessageAndRebootOrPowerOff(BootScreen& screen, const std::vector<std::s
         }
         LOG_E(TAG, "Power off failed");
         message = lines;
-        message.push_back("Power off failed.");
+        message.push_back(bootTr(tr_noop("Power off failed.")));
     }
     reboot();
 }
@@ -281,8 +392,46 @@ void startNextApp() {
     }
 }
 
+/** Input within this time after the logo shows opens the boot menu. It counts towards the minimum splash duration. */
+constexpr size_t BOOT_MENU_INPUT_WINDOW_MS = 1000;
+
+/**
+ * Lets the user pick safe mode, after a crash in the code of an app or kernel module, after a boot loop,
+ * or when input was seen while the logo showed.
+ * @param[in] culprit the app or kernel module that crashed, or empty
+ * @return true when the menu was shown
+ */
+bool chooseBootMode(BootScreen& screen, bool bootLoop, bool menuRequested, const std::string& culprit) {
+    std::vector<std::string> lines;
+    if (!culprit.empty()) {
+        lines.push_back(i18n::format(bootTr(tr_noop("{} crashed")), { culprit }));
+    } else if (bootLoop) {
+        lines.push_back(bootTr(tr_noop("The system crashed repeatedly")));
+    } else if (!menuRequested) {
+        return false;
+    }
+    lines.push_back(bootTr(tr_noop("Select boot mode")));
+    if (waitForChoice(screen, {}, lines, { bootTr(tr_noop("Normal")), bootTr(tr_noop("Safe mode")) }, 0) == 1) {
+        LOG_W(TAG, "Booting in safe mode");
+        safe_mode_set_active(true);
+    }
+    return true;
+}
+
+void notifySafeMode() {
+    const char* message = tr("Radios, auto-start and app modules stay off until restart.");
+    NotificationContext context = notification_context_for_app(BOOT_APP_ID, message);
+    notification_context_set_title(&context, tr("Safe mode"));
+    notification_context_set_severity(&context, NOTIFICATION_SEVERITY_WARNING);
+    // Safe mode lasts until the restart, which also removes the notification
+    notification_context_set_sticky(&context, true);
+    if (notification_send(&context, nullptr) != ERROR_NONE) {
+        notification_context_destroy(&context);
+    }
+}
+
 #ifdef CONFIG_TT_VIBRATION_ON_BOOT
-/** Short "the device is ready" buzz, using the strength chosen in the Vibration settings. */
+/** Short buzz when the device starts, using the strength chosen in the Vibration settings. */
 void playBootVibration() {
     const auto settings = settings::vibration::loadOrGetDefault();
     if (!settings.enabled || settings.strength == 0) {
@@ -304,29 +453,65 @@ void playBootVibration() {
 bool bootInit(TickType_t startTime) {
     LOG_I(TAG, "Starting boot sequence");
 
+    bool was_panic = false;
+    bool boot_loop = false;
+    std::string culprit;
 #ifdef ESP_PLATFORM
     // Surface the previous crash (including assert details captured by the panic handler) on the
     // serial console, since the panic output itself is usually lost with a USB CDC console.
     {
-        const bool was_panic = esp_reset_reason() == ESP_RST_PANIC;
+        was_panic = esp_reset_reason() == ESP_RST_PANIC;
         if (was_panic && isRtcCrashDataValid()) {
             const CrashData& crash = getRtcCrashData();
-            LOG_E(TAG, "Previous crash: cause=%d fault=0x%08x reason='%s'",
-                  (int)crash.cause, crash.faultAddress, crash.reason);
+            culprit = crash.culprit;
+            LOG_E(TAG, "Previous crash: cause=%d fault=0x%08x reason='%s' task='%s' culprit='%s'+0x%lx",
+                  (int)crash.cause, crash.faultAddress, crash.reason, crash.taskName, crash.culprit,
+                  static_cast<unsigned long>(crash.culpritOffset));
         } else {
             // Stale data from an earlier panic, or random contents from a full power cycle
             // (e.g. a power-controller shutdown).
             resetRtcCrashData();
         }
+        if (was_panic) {
+            boot_loop = getRtcEarlyCrashCount() >= 2;
+        } else {
+            resetRtcEarlyCrashCount();
+        }
     }
 #endif
     const bool is_usb_boot = hal::usb::isUsbBootMode();
 
+#ifdef CONFIG_TT_VIBRATION_ON_BOOT
+    if (!is_usb_boot) {
+        playBootVibration();
+    }
+#endif
+
     auto start_time = get_millis();
 
     BootScreen screen;
-    if (screen.begin()) {
-        screen.show(is_usb_boot ? getUsbLogo(screen) : getLogo(screen), {});
+    BootInputWatch input_watch;
+    const bool has_screen = screen.begin();
+    if (has_screen) {
+        if (is_usb_boot) {
+            screen.show(getUsbLogo(screen), {});
+        } else {
+            const auto logo_start_time = get_millis();
+            auto& lvgl_logo = lvglLogo();
+            const BootLogo custom_logo = was_panic ? BootLogo {} : loadCustomLogo(lvgl_logo.customData);
+            if (custom_logo.data != nullptr && screen.startLogoRipple(custom_logo)) {
+                lvgl_logo.logo = custom_logo;
+            } else {
+                lvgl_logo.customData.reset();
+                lvgl_logo.logo = getLogo(screen);
+                screen.startLogoRipple(lvgl_logo.logo);
+            }
+            const auto logo_duration = get_millis() - logo_start_time;
+            if (custom_logo.data != nullptr && logo_duration > 500) {
+                LOG_W(TAG, "Showing boot.png took %d ms, use a smaller image to boot faster", static_cast<int>(logo_duration));
+            }
+            input_watch.start();
+        }
     }
 
     LOG_I(TAG, "Init display");
@@ -335,6 +520,9 @@ bool bootInit(TickType_t startTime) {
     LOG_I(TAG, "Init timezone");
     settings::initTimeZone();
 
+    LOG_I(TAG, "Init last known time");
+    settings::initLastKnownTime();
+
     LOG_I(TAG, "Init NTP");
     network::ntp::init();
 
@@ -342,6 +530,19 @@ bool bootInit(TickType_t startTime) {
     // be on a Grove UART
     LOG_I(TAG, "Restore Grove modes");
     settings::grove::restoreAll();
+
+    const bool menu_requested = input_watch.stop(BOOT_MENU_INPUT_WINDOW_MS);
+#ifdef ESP_PLATFORM
+    if (was_panic) {
+        crashdiagnostics::showCrashScreen(screen);
+        // The record has been rendered; clear it so a later normal restart doesn't report it.
+        resetRtcCrashData();
+    }
+#endif
+    // Before the services start, as they enable the radios
+    if (has_screen && (chooseBootMode(screen, boot_loop, menu_requested, culprit) || was_panic) && !is_usb_boot) {
+        screen.show(lvglLogo().logo, {});
+    }
 
     LOG_I(TAG, "Init Services");
     registerAndStartServices();
@@ -363,14 +564,14 @@ bool bootInit(TickType_t startTime) {
             break;
         case UsbBootResult::Started:
 #ifdef ESP_PLATFORM
-            screen.show(getUsbLogo(screen), { getInputPrompt("return to OS") });
+            screen.show(getUsbLogo(screen), { getInputPrompt(bootTr(tr_noop("Press any key to return to the OS")), bootTr(tr_noop("Touch the screen to return to the OS"))) });
             waitForInput();
             hal::usb::stop();
             esp_restart();
 #endif
             return false;
         case UsbBootResult::Failed:
-            screen.show({}, { "Failed to start USB mass storage:", hal::usb::getLastError(), getInputPrompt("reboot") });
+            screen.show({}, { bootTr(tr_noop("Failed to start USB mass storage:")), hal::usb::getLastError(), getInputPrompt(bootTr(tr_noop("Press any key to reboot")), bootTr(tr_noop("Touch the screen to reboot"))) });
             waitForInputAndReboot();
             return false;
     }
@@ -384,7 +585,13 @@ bool bootInit(TickType_t startTime) {
     }
 
     if (data_storage_missing) {
-        showMessageAndRebootOrPowerOff(screen, { "Storage not found.", "Insert SD card and reboot." });
+#ifdef ESP_PLATFORM
+        showMessageAndRebootOrPowerOff(screen, { bootTr(tr_noop("Storage not found.")), bootTr(tr_noop("Insert SD card and reboot.")) });
+#else
+        char root_path[FILE_MAX_PATH_STRING_LENGTH] = "";
+        paths_get_root_path(root_path, sizeof(root_path));
+        showMessageAndRebootOrPowerOff(screen, { bootTr(tr_noop("Storage not found.")), i18n::format(bootTr(tr_noop("Can't access {}")), { root_path }) });
+#endif
         return false;
     }
 
@@ -396,17 +603,12 @@ bool bootInit(TickType_t startTime) {
 #endif
     if (crashed) {
         LOG_W(TAG, "Skipping boot scripts after a crash");
+    } else if (safe_mode_is_active()) {
+        LOG_W(TAG, "Safe mode: skipping boot scripts");
     } else {
         runBootScripts();
     }
 
-#ifdef ESP_PLATFORM
-    if (esp_reset_reason() == ESP_RST_PANIC) {
-        crashdiagnostics::showCrashScreen(screen);
-        // The record has been rendered; clear it so a later normal restart doesn't report it.
-        resetRtcCrashData();
-    }
-#endif
 
     LOG_I(TAG, "Loading fonts");
     lvgl::loadFonts(lvgl::loadFontConfiguration());
@@ -414,17 +616,24 @@ bool bootInit(TickType_t startTime) {
 
     screen.end();
 
-#ifdef CONFIG_TT_VIBRATION_ON_BOOT
-    playBootVibration();
-#endif
+    LOG_I(TAG, "Starting LVGL");
+    // The panel keeps the logo until LVGL draws it again, so the screen doesn't flash
+    lvgl_pause_rendering_at_start();
+    lvgl::start();
+    // Keeps the logo on the screen while the launcher data loads
+    lvglLogo().window = window_manager_create_ext(app_scheduler_current_app_id(), createLogoWidgets, destroyLogoWidgets, nullptr);
+    lvgl_lock();
+    lvgl_resume_rendering();
+    lvgl_unlock();
+    LOG_I(TAG, "Loading launcher icons");
+    loadLauncherIcons();
 
     size_t total_time = get_millis() - start_time;
     LOG_I(TAG, "Finished in %lu ms", static_cast<uint32_t>(total_time));
 
+    // The logo is shown at least this long, also while LVGL shows it
     waitForMinimalSplashDuration(startTime);
 
-    LOG_I(TAG, "Starting LVGL");
-    lvgl::start();
     startNextApp();
 
     // This event will likely block as other systems are initialized
@@ -432,7 +641,24 @@ bool bootInit(TickType_t startTime) {
     LOG_I(TAG, "Publish event");
     system_event_emit(KERNEL_EVENT_BOOT_COMPLETED, nullptr, 0);
 
+    // After the event, as a firmware update is only kept once the boot completed
+    launcher::setBootCompleted();
+
+    if (safe_mode_is_active()) {
+        notifySafeMode();
+    }
+
     return true;
+}
+
+void bootRemoveLogo() {
+    auto& state = lvglLogo();
+    if (state.window != 0) {
+        window_manager_remove(state.window);
+        state.window = 0;
+    }
+    state.customData.reset();
+    state.logo = {};
 }
 
 }

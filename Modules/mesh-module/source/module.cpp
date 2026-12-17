@@ -10,6 +10,7 @@
 #include <tactility/module.h>
 #include <tactility/concurrent/mutex.h>
 #include <tactility/log.h>
+#include <tactility/safe_mode.h>
 #include <tactility/system_event.h>
 
 #include <atomic>
@@ -34,7 +35,7 @@ extern "C" {
 
 // Radios can start after this module does, so the service only starts once all devices are up
 static void start_service_if_enabled() {
-    if (mesh_service_should_auto_start() && service_manager_start(mesh_service_manifest.id) != ERROR_NONE) {
+    if (!safe_mode_is_active() && mesh_service_should_auto_start() && service_manager_start(mesh_service_manifest.id) != ERROR_NONE) {
         LOG_E(TAG, "Failed to start the service");
     }
 }
@@ -153,9 +154,16 @@ static const ModuleSymbol mesh_module_symbols[] = {
     DEFINE_MODULE_SYMBOL(mesh_add_contact),
     DEFINE_MODULE_SYMBOL(mesh_remove_contact),
     DEFINE_MODULE_SYMBOL(mesh_get_contact_uri),
+    DEFINE_MODULE_SYMBOL(mesh_request_telemetry),
+    DEFINE_MODULE_SYMBOL(mesh_get_telemetry),
+    DEFINE_MODULE_SYMBOL(mesh_set_contact_telemetry_sharing),
+    DEFINE_MODULE_SYMBOL(mesh_get_contact_telemetry_sharing),
+    DEFINE_MODULE_SYMBOL(mesh_set_telemetry_sharing_enabled),
+    DEFINE_MODULE_SYMBOL(mesh_is_telemetry_sharing_enabled),
     DEFINE_MODULE_SYMBOL(mesh_get_nodes),
     DEFINE_MODULE_SYMBOL(mesh_get_channels),
     DEFINE_MODULE_SYMBOL(mesh_set_channel),
+    DEFINE_MODULE_SYMBOL(mesh_get_channel_uri),
     DEFINE_MODULE_SYMBOL(mesh_remove_channel),
     DEFINE_MODULE_SYMBOL(mesh_send_advert),
     DEFINE_MODULE_SYMBOL(mesh_set_contact_path),

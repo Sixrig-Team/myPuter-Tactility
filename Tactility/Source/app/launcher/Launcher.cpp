@@ -21,8 +21,11 @@
 #include <tactility/file_ops.h>
 #include <tactility/log.h>
 #include <tactility/memory.h>
+#include <tactility/safe_mode.h>
 
 #include <Tactility/app/TileGrid.h>
+#include <Tactility/i18n/AppNames.h>
+#include <Tactility/app/launcher/FirmwareUpdateResult.h>
 #include <Tactility/app/launcher/LauncherMode.h>
 #include <Tactility/app/setup/Setup.h>
 #ifdef CONFIG_TT_TOUCH_CALIBRATION_REQUIRED
@@ -58,6 +61,7 @@ Mode getOtherMode(Mode mode) {
 }
 
 struct Context {
+    uint32_t appInstanceId = 0;
     Mode mode = Mode::Apps;
     // Set while the widgets exist, accessed with the LVGL lock held
     bool widgetsExist = false;
@@ -75,8 +79,9 @@ struct Context {
 
 void collectItems(lv_obj_t* grid, void* userData) {
     auto* ctx = static_cast<Context*>(userData);
-    // The theme changed since the icons were rasterized: the file operations task rasterizes them again, then the grid is rebuilt
-    const bool appIconsOutdated = !areAppIconsCurrent();
+    // The theme changed since the icons were rasterized, or the locale since the app names were read: the file operations
+    // task loads them again, then the grid is rebuilt
+    const bool appIconsOutdated = !areAppIconsCurrent() || !i18n::areAppNamesCurrent();
     const bool settingsIconsOutdated = areSettingsIconsLoaded() && !areSettingsIconsCurrent();
     if (appIconsOutdated || settingsIconsOutdated) {
         // Only set, never cleared: a package change from the listener can arrive at the same time
@@ -123,11 +128,20 @@ void onAppClicked(lv_obj_t*, const LvglTileGridItem* item, void*) {
     }
 }
 
-void onAppLongPressed(lv_obj_t* grid, const LvglTileGridItem* item, void* userData) {
+void requestRepopulate(void* context, bool keepSelection) {
+    auto* ctx = static_cast<Context*>(context);
+    lvgl_lock();
+    if (ctx->widgetsExist) {
+        lvgl_tile_grid_request_repopulate(ctx->grid, keepSelection);
+    }
+    lvgl_unlock();
+}
+
+void onAppLongPressed(lv_obj_t*, const LvglTileGridItem* item, void* userData) {
     auto* ctx = static_cast<Context*>(userData);
     const LauncherMode& mode = getLauncherMode(ctx->mode);
     if (mode.onLongPressed != nullptr) {
-        mode.onLongPressed(grid, *item);
+        mode.onLongPressed({ ctx->appInstanceId, requestRepopulate, ctx }, *item);
     }
 }
 
@@ -135,7 +149,7 @@ void onAppKey(lv_obj_t* grid, const LvglTileGridItem* item, uint32_t key, void* 
     auto* ctx = static_cast<Context*>(userData);
     const LauncherMode& mode = getLauncherMode(ctx->mode);
     if (mode.onKey != nullptr) {
-        mode.onKey(grid, *item, key);
+        mode.onKey({ ctx->appInstanceId, requestRepopulate, ctx }, grid, *item, key);
     }
 }
 
@@ -231,7 +245,12 @@ void runAutoStart(void* context) {
     Target target = Target::None;
     settings::BootSettings boot_properties;
     AppStartContext context_to_start;
-    if (
+    if (safe_mode_is_active()) {
+        LOG_I(TAG, "Safe mode: no auto-start");
+        if (!setup::isCompleted()) {
+            target = Target::Setup;
+        }
+    } else if (
         // Auto-start due to built-in requirement
         strcmp(CONFIG_TT_AUTO_START_APP_ID, "") != 0 &&
         app_start_context_from_id(CONFIG_TT_AUTO_START_APP_ID, &context_to_start) == ERROR_NONE
@@ -310,16 +329,22 @@ int32_t appMain(int argc, char* argv[]) {
     check(app_event_subscribe(&sub, &event_group) == ERROR_NONE);
 
     FileOpsSubscription file_ops_sub {};
+    file_ops_tag(&file_ops_sub, "Launcher");
     check(file_ops_subscribe(&file_ops_sub, &event_group) == ERROR_NONE);
 
     Context ctx;
+    ctx.appInstanceId = appInstanceId;
     ctx.eventGroup = &event_group;
     check(task_event_group_claim_bit(&event_group, &ctx.packagesChangedBit) == ERROR_NONE);
     check(app_manager_add_package_listener(onPackagesChanged, &ctx) == ERROR_NONE);
+    uint32_t bootCompletedBit = 0;
+    check(task_event_group_claim_bit(&event_group, &bootCompletedBit) == ERROR_NONE);
+    setBootCompletedListener(&event_group, bootCompletedBit);
 
     WindowId window = 0;
     bool windowCreated = false;
     bool iconsReloading = false;
+    bool updateResultShown = false;
 #ifdef CONFIG_TT_TOUCH_CALIBRATION_REQUIRED
     bool touchCalibrationFinished = false;
 #endif
@@ -337,6 +362,12 @@ int32_t appMain(int argc, char* argv[]) {
             windowCreated = true;
             // The file operations run in order: the favourites are available when auto-start runs
             queueAutoStart(appInstanceId, false);
+        }
+
+        // On top of the window, so it's not buried by it
+        if (windowCreated && !updateResultShown && isBootCompleted()) {
+            updateResultShown = true;
+            showFirmwareUpdateResult(appInstanceId);
         }
 
         if (windowCreated && iconsReloading && file_ops_poll(&file_ops_sub) == ERROR_NONE) {
@@ -396,6 +427,8 @@ int32_t appMain(int argc, char* argv[]) {
     releaseRetiredAppIcons();
     releaseRetiredSettingsIcons();
     app_manager_remove_package_listener(onPackagesChanged, &ctx);
+    setBootCompletedListener(nullptr, 0);
+    task_event_group_release_bit(&event_group, bootCompletedBit);
     task_event_group_release_bit(&event_group, ctx.packagesChangedBit);
     file_ops_unsubscribe(&file_ops_sub);
     check(app_event_unsubscribe(&sub) == ERROR_NONE);
@@ -412,7 +445,7 @@ extern const ::AppManifest manifest = {
     .location = { .type = APP_LOCATION_MEMORY, .location = reinterpret_cast<void*>(appMain) },
     .flags = APP_MANIFEST_FLAG_HIDDEN,
     // All file operations run on the file operations task, so the stack can be in external RAM
-    .stack = { .depth = 3072, .desired_memory_capability = MEMORY_CAPABILITY_EXTERNAL },
+    .stack = { .depth = 4096, .desired_memory_capability = MEMORY_CAPABILITY_EXTERNAL },
 };
 
 } // namespace

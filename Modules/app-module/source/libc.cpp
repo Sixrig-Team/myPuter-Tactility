@@ -276,15 +276,18 @@ bool app_libc_try_tcgetattr(int fd, struct termios* t, int* out_result) {
         return true;
     }
     tcflag_t iflag = ICRNL;
+    tcflag_t lflag = ISIG;
     auto& ledger = app_ledger();
     mutex_lock(&ledger.mutex);
     auto iterator = ledger.instances.find(app_scheduler_current_app_id());
     if (iterator != ledger.instances.end()) {
         iflag = iterator->second.termios_iflag;
+        lflag = iterator->second.termios_lflag;
     }
     mutex_unlock(&ledger.mutex);
     memset(t, 0, sizeof(*t));
     t->c_iflag = iflag;
+    t->c_lflag = lflag;
     t->c_oflag = OPOST | ONLCR;
     t->c_cflag = CS8 | CREAD;
     t->c_cc[VMIN] = 1;
@@ -313,6 +316,7 @@ bool app_libc_try_tcsetattr(int fd, const struct termios* t, int* out_result) {
     auto iterator = ledger.instances.find(app_scheduler_current_app_id());
     if (iterator != ledger.instances.end()) {
         iterator->second.termios_iflag = t->c_iflag;
+        iterator->second.termios_lflag = t->c_lflag;
     }
     mutex_unlock(&ledger.mutex);
     *out_result = 0;
@@ -492,14 +496,25 @@ bool app_libc_try_poll(struct pollfd* fds, nfds_t nfds, int timeout, AppLibcPoll
         if (active_count > 1 && remaining > POLL_INTERVAL_TICKS) {
             remaining = POLL_INTERVAL_TICKS;
         }
-        const struct pollfd& first = fds[first_app_index];
         const TickType_t wait_ticks = remaining < SIGNAL_CHECK_INTERVAL_TICKS ? remaining : SIGNAL_CHECK_INTERVAL_TICKS;
+        const TickType_t wait_start = get_ticks();
+        if (first_app_index < 0) {
+            // Only closed app fds and real ones: nothing to await, so sleep
+            delay_ticks(remaining < POLL_INTERVAL_TICKS ? remaining : POLL_INTERVAL_TICKS);
+            continue;
+        }
+        const struct pollfd& first = fds[first_app_index];
         if (first.events & POLLIN) {
             app_io_await(first.fd, APP_FILE_WAIT_READABLE, wait_ticks);
         } else if (first.events & POLLOUT) {
             app_io_await(first.fd, APP_FILE_WAIT_WRITABLE, wait_ticks);
         } else {
             delay_ticks(remaining < POLL_INTERVAL_TICKS ? remaining : POLL_INTERVAL_TICKS);
+        }
+        // An await that returns at once although nothing is ready (a stale event bit, or a stream whose other end
+        // went away) would make this loop spin for the whole timeout and starve the idle task: give up a tick
+        if (get_ticks() == wait_start) {
+            delay_ticks(1);
         }
     }
 }

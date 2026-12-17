@@ -13,9 +13,20 @@ Drivers are part of a kernel module.
 A driver whose device sits on a shared SPI controller (parent device type `SPI_CONTROLLER_TYPE`)
 must bracket its own bus access with `spi_controller_lock()`/`spi_controller_unlock()`
 (`spi_controller_lock_bus_of()`/`spi_controller_unlock_bus_of()` for the common case of a direct
-child), at the logical-operation level rather than per primitive. This is not done for you by the
-kernel's generic device-type wrappers (`display.cpp`, `pointer.cpp`, etc.) - only the driver knows
-for certain which of its calls touch the bus.
+child), at the logical-operation level rather than per primitive. This is needed because drivers use
+ESP-IDF's own SPI drivers (e.g. `esp_lcd` SPI panel IO, `sdspi`), whose transfers bypass the Tactility
+SPI controller. The kernel's generic device-type wrappers (`display.cpp`, `pointer.cpp`, etc.) don't
+lock either (ADR 0016).
+
+Power actions (restart, power off, suspend, light sleep, deep sleep) go through `power_request()` and `power_is_supported()` (`<tactility/power.h>`).
+Check `power_is_supported_with_wake_time()` before a sleep with a wake time: `power_is_supported()` only covers sleeps without one.
+`power_get_wake_cause()` tells what ended the last sleep, also after a deep sleep booted the system. Don't call `esp_sleep_get_wakeup_cause()`.
+Every ESP32 board has a `sleep0` node (`espressif,esp32-sleep`) from its MCU `.dtsi` that sleeps on a timer. Boards add wake pins with `&sleep0 { wakeup-gpios = <...>; };`.
+Hardware that can perform one provides a `POWER_CONTROLLER_TYPE` device, e.g. a child device of a PMIC next to its power supply, and drivers prepare for an action with `KERNEL_EVENT_POWER_PREPARE`.
+Don't use the deprecated `system_restart()`, `sleep_controller_deep_sleep()`, `KERNEL_EVENT_DEEP_SLEEP_PREPARE` or the power off functions of `PowerSupplyApi` (ADR 0027).
+
+Displays that show only black and white report `DISPLAY_COLOR_FORMAT_MONOCHROME` (1 = white, MSB = leftmost pixel), not `GRAYSCALE8`, and their devices set `font.bitsPerPixel=1`.
+Their `draw_bitmap()` accepts partial areas aligned to 8 pixels in both directions, or the driver reports `DISPLAY_CAPABILITY_REQUIRES_FULL_FRAME` (ADR 0029).
 
 Modules with drivers can be stored in:
 - TactilityKernel

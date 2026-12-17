@@ -3,13 +3,13 @@ cmake_minimum_required(VERSION 3.20)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_ASM_COMPILE_OBJECT "${CMAKE_CXX_COMPILER_TARGET}")
 
+include("Buildscripts/version.cmake")
 include("Buildscripts/logo.cmake")
 
 string(ASCII 27 Esc)
 set(ColorReset "${Esc}[m")
 set(Cyan "${Esc}[36m")
 
-file(READ version.txt TACTILITY_VERSION)
 add_compile_definitions(TT_VERSION="${TACTILITY_VERSION}")
 
 # tactility_add_module() macro
@@ -23,8 +23,9 @@ if (DEFINED ENV{ESP_IDF_VERSION})
     get_property(TACTILITY_DEVICE_PROJECT GLOBAL PROPERTY TACTILITY_DEVICE_PROJECT)
     get_property(TACTILITY_DEVICE_ID GLOBAL PROPERTY TACTILITY_DEVICE_ID)
 else ()
-    set(TACTILITY_DEVICE_PROJECT "Devices/simulator")
-    set(TACTILITY_DEVICE_ID "simulator")
+    set(TT_POSIX_DEVICE "simulator" CACHE STRING "The device of the POSIX build: a folder in Devices/ (simulator, linux-desktop)")
+    set(TACTILITY_DEVICE_PROJECT "Devices/${TT_POSIX_DEVICE}")
+    set(TACTILITY_DEVICE_ID "${TT_POSIX_DEVICE}")
     set_property(GLOBAL PROPERTY TACTILITY_DEVICE_PROJECT ${TACTILITY_DEVICE_PROJECT})
     set_property(GLOBAL PROPERTY TACTILITY_DEVICE_ID ${TACTILITY_DEVICE_ID})
 endif ()
@@ -49,7 +50,6 @@ if (DEFINED ENV{ESP_IDF_VERSION})
         "TactilityFreeRtos"
         "Libraries/lv_screenshot"
         "Libraries/minitar"
-        "Libraries/ed25519"
         "Libraries/minmea"
         "Libraries/nanosvg"
         "Libraries/QRCode"
@@ -83,12 +83,19 @@ if (DEFINED ENV{ESP_IDF_VERSION})
     idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=tcgetattr" APPEND)
     idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=tcsetattr" APPEND)
 
+    # Warns about files that are opened on the LVGL task. See Modules/lvgl-module/source/arch/lvgl_esp32.c.
+    idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=fopen" APPEND)
+
     # elf_loader's full D-cache write-back must not run concurrently with a cache operation on the other core.
     # See Modules/app-esp32-module/source/elf_cache.cpp.
     idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=esp_elf_arch_flush" APPEND)
 
     # elf_loader's Xtensa relocation drops GLOB_DAT/JMP_SLOT addends. See Modules/app-esp32-module/source/elf_relocate.cpp.
     idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=esp_elf_arch_relocate" APPEND)
+
+    # elf_loader maps pointers one past the end of a section to 0. See Modules/app-esp32-module/source/elf_relocate.cpp.
+    # TODO: Remove when issue is resolved: https://github.com/espressif/esp-iot-solution/issues/854
+    idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=esp_elf_map_sym" APPEND)
 
     # Starting a netif twice asserts in lwip, and the co-processor can send the station start event more than once.
     # See Platforms/platform-esp32/source/drivers/esp32_wifi.cpp.
@@ -127,12 +134,29 @@ if (DEFINED ENV{ESP_IDF_VERSION})
 else ()
     message("Building for sim target")
     # eps-idf generates these from Kconfig, but posix build isn't set up with Kconfig.
-    add_compile_definitions(CONFIG_TT_DEVICE_ID="simulator")
-    add_compile_definitions(CONFIG_TT_DEVICE_NAME="Simulator")
-    add_compile_definitions(CONFIG_TT_DEVICE_VENDOR="")
-    add_compile_definitions(CONFIG_TT_DEVICE_NAME_SIMPLE="Simulator")
+    add_compile_definitions(CONFIG_TT_DEVICE_ID="${TACTILITY_DEVICE_ID}")
+    if (TACTILITY_DEVICE_ID STREQUAL "simulator")
+        add_compile_definitions(CONFIG_TT_DEVICE_NAME="Simulator")
+        add_compile_definitions(CONFIG_TT_DEVICE_VENDOR="")
+        add_compile_definitions(CONFIG_TT_DEVICE_NAME_SIMPLE="Simulator")
+    else ()
+        # Same naming rules as device.py
+        file(STRINGS "${TACTILITY_DEVICE_PROJECT}/device.properties" device_vendor REGEX "^general\\.vendor=")
+        file(STRINGS "${TACTILITY_DEVICE_PROJECT}/device.properties" device_name REGEX "^general\\.name=")
+        string(REGEX REPLACE "^general\\.vendor=" "" device_vendor "${device_vendor}")
+        string(REGEX REPLACE "^general\\.name=" "" device_name "${device_name}")
+        if (device_vendor STREQUAL "" OR device_vendor STREQUAL device_name)
+            add_compile_definitions(CONFIG_TT_DEVICE_NAME="${device_name}")
+        else ()
+            add_compile_definitions(CONFIG_TT_DEVICE_NAME="${device_vendor} ${device_name}")
+        endif ()
+        add_compile_definitions(CONFIG_TT_DEVICE_VENDOR="${device_vendor}")
+        add_compile_definitions(CONFIG_TT_DEVICE_NAME_SIMPLE="${device_name}")
+    endif ()
     add_compile_definitions(CONFIG_TT_AUTO_START_APP_ID="")
-    add_compile_definitions(CONFIG_TT_ROOT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/Data/data")
+    # Empty for builds that run on other computers: the simulator then uses the data folder next to its executable
+    set(TT_SIM_ROOT_PATH "${CMAKE_CURRENT_SOURCE_DIR}/Data/data" CACHE STRING "Root path of the user data of the simulator")
+    add_compile_definitions(CONFIG_TT_ROOT_PATH="${TT_SIM_ROOT_PATH}")
     # Switch off to build the simulator with English only, like a device without CONFIG_TT_LANGUAGE_SELECTION
     option(TT_SIM_LANGUAGE_SELECTION "Build the simulator with the translations" ON)
     if (TT_SIM_LANGUAGE_SELECTION)
@@ -142,6 +166,12 @@ else ()
 endif ()
 
 project(Tactility)
+
+# CMAKE_SYSTEM_PROCESSOR is set by project()
+if (NOT DEFINED ENV{ESP_IDF_VERSION} AND TACTILITY_DEVICE_ID STREQUAL "linux-desktop")
+    # The CDN has a build per architecture, see Buildscripts/CDN/generate-firmware-files.py
+    add_compile_definitions(TT_FIRMWARE_UPDATE_ID="${TACTILITY_DEVICE_ID}-${CMAKE_SYSTEM_PROCESSOR}")
+endif ()
 
 if (DEFINED ENV{ESP_IDF_VERSION})
     # PanicHandler.cpp's RISC-V callstack walker requires s0 to stay a frame pointer, which GCC
@@ -156,6 +186,19 @@ if (DEFINED ENV{ESP_IDF_VERSION})
     if(CONFIG_IDF_TARGET_ARCH_RISCV)
         idf_build_set_property(COMPILE_OPTIONS "-fno-omit-frame-pointer" APPEND)
     endif()
+
+    # The locale, stream and floating point formatting code of libstdc++ takes about 200 KiB, see the script
+    idf_build_get_property(TACTILITY_ELF EXECUTABLE)
+    add_custom_command(TARGET ${TACTILITY_ELF} POST_BUILD
+        COMMAND python "${CMAKE_SOURCE_DIR}/Buildscripts/check-libstdcxx.py" "${CMAKE_BINARY_DIR}/${CMAKE_PROJECT_NAME}.map"
+        VERBATIM
+    )
+
+    # Warns when the trusted root certificates (CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE_PATH) are old
+    add_custom_command(TARGET ${TACTILITY_ELF} POST_BUILD
+        COMMAND python "${CMAKE_SOURCE_DIR}/Buildscripts/update-ca-bundle.py" --check
+        VERBATIM
+    )
 endif ()
 
 # Defined as regular project for PC and component for ESP
@@ -164,20 +207,24 @@ if (NOT DEFINED ENV{ESP_IDF_VERSION})
     add_subdirectory(TactilityFreeRtos)
     add_subdirectory(TactilityKernel)
     add_subdirectory(Platforms/platform-posix)
-    add_subdirectory(Devices/simulator)
-    add_subdirectory(Libraries/cJSON)
+    add_subdirectory(${TACTILITY_DEVICE_PROJECT})
+    add_subdirectory(Drivers/sdl-module)
+    # Needs the D-Bus development files, which only the devices that use it require
+    if (TACTILITY_DEVICE_ID STREQUAL "linux-desktop")
+        add_subdirectory(Drivers/networkmanager-module)
+        add_subdirectory(Drivers/bluez-module)
+    endif ()
     add_subdirectory(Libraries/lv_screenshot)
     add_subdirectory(Libraries/QRCode)
     add_subdirectory(Libraries/minitar)
-    add_subdirectory(Libraries/ed25519)
     add_subdirectory(Libraries/minmea)
     add_subdirectory(Libraries/nanosvg)
     add_subdirectory(Modules/lvgl-module)
     add_subdirectory(Modules/audio-decoder-module)
     add_subdirectory(Modules/binfont-module)
     add_subdirectory(Modules/lodepng-module)
+    add_subdirectory(Modules/nanopb-module)
     add_subdirectory(Modules/c-symbols-module)
-    add_subdirectory(Modules/cjson-module)
     add_subdirectory(Modules/cpp-symbols-module)
     add_subdirectory(Modules/crypt-module)
     add_subdirectory(Modules/development-module)
@@ -185,7 +232,10 @@ if (NOT DEFINED ENV{ESP_IDF_VERSION})
     add_subdirectory(Modules/gps-module)
     add_subdirectory(Modules/graphics-module)
     add_subdirectory(Modules/http-module)
+    add_subdirectory(Modules/jpeg-module)
+    add_subdirectory(Modules/json-stream-module)
     add_subdirectory(Modules/localisation-module)
+    add_subdirectory(Modules/miniz-module)
     add_subdirectory(Modules/location-module)
     add_subdirectory(Modules/mbedtls-module)
     add_subdirectory(Modules/mesh-module)
@@ -195,6 +245,7 @@ if (NOT DEFINED ENV{ESP_IDF_VERSION})
     add_subdirectory(Modules/posix-symbols-module)
     add_subdirectory(Modules/pthread-module)
     add_subdirectory(Modules/service-module)
+    add_subdirectory(Modules/sound-module)
     add_subdirectory(Modules/bluetooth-module)
     add_subdirectory(Modules/wifi-module)
     add_subdirectory(Modules/app-module)
@@ -202,15 +253,14 @@ if (NOT DEFINED ENV{ESP_IDF_VERSION})
     add_subdirectory(Modules/coreutils-module)
     add_subdirectory(Modules/app-posix-module)
     add_subdirectory(Modules/lvgl-window-manager-module)
-    add_subdirectory(Drivers/gps-generic-module)
-    add_subdirectory(Drivers/gps-meshtastic-module)
+    add_subdirectory(Drivers/gps-uart-module)
     add_subdirectory(Drivers/mock-drivers-module)
     # Kernel-only software aggregate; built on sim so its device-lifecycle behavior
     # is covered by Drivers/audio-stream-module/tests.
     add_subdirectory(Drivers/audio-stream-module)
 
     # FreeRTOS
-    set(FREERTOS_CONFIG_FILE_DIRECTORY ${PROJECT_SOURCE_DIR}/Devices/simulator/Source CACHE STRING "")
+    set(FREERTOS_CONFIG_FILE_DIRECTORY ${PROJECT_SOURCE_DIR}/Platforms/platform-posix/freertos CACHE STRING "")
     set(FREERTOS_PORT GCC_POSIX CACHE STRING "")
     # FreeRTOS 11 no longer picks a heap implementation by default
     set(FREERTOS_HEAP 4 CACHE STRING "")

@@ -14,6 +14,10 @@ runs:
     - uses: actions/checkout@v6
       with:
         submodules: recursive
+    # The version of the build, see Buildscripts/ci-version.py
+    - name: 'Version'
+      shell: bash
+      run: printf '%s' "${TT_RELEASE_VERSION:?}" | tee version.txt > build-version.txt && printf '%s' "${TT_RELEASE_SOURCE:?}" > build-source.txt
     - name: 'Board select'
       shell: bash
       run: python device.py ${{ inputs.board_id }}
@@ -59,14 +63,15 @@ runs:
     - name: 'Compiler cache changes'
       id: ccache-changes
       shell: bash
-      # Saves when more than 5% or more than 100 of the compiled files were not in the cache, or when the numbers are unknown
+      # Saves when more than 5% or more than 100 of the compiled files were not in the cache or were only found by preprocessing them
+      # (see build-firmware), or when the numbers are unknown
       run: |
         save=true
         if [ -f .ccache-stats.txt ]; then
           save=$(awk -F'\t' '
-            $1 == "cache_miss" { miss = $2 }
-            $1 == "direct_cache_hit" || $1 == "preprocessed_cache_hit" { hit += $2 }
-            END { print (miss * 20 > miss + hit || miss > 100) ? "true" : "false" }' .ccache-stats.txt)
+            $1 == "cache_miss" || $1 == "preprocessed_cache_hit" { slow += $2 }
+            $1 == "direct_cache_hit" { fast = $2 }
+            END { print (slow * 20 > slow + fast || slow > 100) ? "true" : "false" }' .ccache-stats.txt)
         fi
         echo "save=$save" >> "$GITHUB_OUTPUT"
         echo "Compiler cache is saved: $save"
@@ -84,9 +89,10 @@ runs:
       run: python Buildscripts/release-sdk-esp32.py release/TactilitySDK
     - name: 'Test Integration Prep'
       shell: bash
-      # The manifest.properties of our integration test uses version 0.0.0 to indicate that it is not using a normal SDK
-      # This way, it only works with our custom build. That means we have to create a copy of the SDK with the correct folder structure:
+      # The integration test builds against the SDK of this build, staged in the folder structure that tt expects
       run: |
+        # sed -i with a suffix works with both GNU and BSD (macOS) sed
+        sed -i.bak "s/^target\.sdk=.*/target.sdk=$(cat version.txt)/" Tests/SdkIntegration/manifest.properties && rm Tests/SdkIntegration/manifest.properties.bak
         TACTILITY_PLATFORM_PATH="test_sdk/sdk/$(cat version.txt)/platform-${{ inputs.arch }}"
         mkdir -p $TACTILITY_PLATFORM_PATH
         cp -r release/TactilitySDK $TACTILITY_PLATFORM_PATH/TactilitySDK
@@ -111,4 +117,5 @@ runs:
       with:
         name: TactilitySDK-${{ inputs.arch }}
         path: release/TactilitySDK
-        retention-days: 30
+        # A stable build waits for an approval until the apps are published (ADR 0023)
+        retention-days: ${{ github.ref == 'refs/heads/stable' && 30 || 7 }}

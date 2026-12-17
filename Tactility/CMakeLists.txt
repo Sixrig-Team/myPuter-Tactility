@@ -6,11 +6,6 @@ get_filename_component(PROJECT_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 
 file(GLOB_RECURSE SOURCE_FILES Source/*.c*)
 
-# The Software app only configures online features, so it is left out of devices that disable CONFIG_TT_APP_HUB_ONLINE
-if (DEFINED ENV{ESP_IDF_VERSION} AND NOT CONFIG_TT_APP_HUB_ONLINE)
-    list(FILTER SOURCE_FILES EXCLUDE REGEX "/Source/app/softwaresettings/")
-endif ()
-
 # Get the project and device id
 if (DEFINED ENV{ESP_IDF_VERSION})
     include("../Buildscripts/device.cmake")
@@ -18,9 +13,9 @@ if (DEFINED ENV{ESP_IDF_VERSION})
     get_property(TACTILITY_DEVICE_PROJECT GLOBAL PROPERTY TACTILITY_DEVICE_PROJECT)
     get_property(TACTILITY_DEVICE_ID GLOBAL PROPERTY TACTILITY_DEVICE_ID)
 else ()
-    set(TACTILITY_DEVICE_ID simulator)
+    get_property(TACTILITY_DEVICE_ID GLOBAL PROPERTY TACTILITY_DEVICE_ID)
     set(COMPONENT_LIB Tactility)
-    set(TACTILITY_DEVICE_PROJECT Simulator)
+    get_property(TACTILITY_DEVICE_PROJECT GLOBAL PROPERTY TACTILITY_DEVICE_PROJECT)
 endif ()
 
 set(DEVICETREE_LOCATION "${PROJECT_ROOT}/Devices/${TACTILITY_DEVICE_ID}")
@@ -38,7 +33,6 @@ list(APPEND REQUIRES_LIST
     binfont-module
     lodepng-module
     c-symbols-module
-    cjson-module
     cpp-symbols-module
     crypt-module
     development-module
@@ -46,18 +40,22 @@ list(APPEND REQUIRES_LIST
     gps-module
     graphics-module
     http-module
+    jpeg-module
+    json-stream-module
     localisation-module
     location-module
+    miniz-module
     mbedtls-module
     mesh-module
     mesh-meshcore-module
     mesh-meshtastic-module
+    nanopb-module
     notification-module
     posix-symbols-module
     pthread-module
-    gps-generic-module
-    gps-meshtastic-module
+    gps-uart-module
     service-module
+    sound-module
     bluetooth-module
     wifi-module
     # Libraries/*
@@ -99,11 +97,7 @@ if (DEFINED ENV{ESP_IDF_VERSION})
         platform-esp32
         driver
         QRCode
-        esp_http_server
-        esp_http_client
-        esp-tls
         esp_wifi
-        espressif__cjson
         nvs_flash
         spiffs
         vfs
@@ -122,7 +116,6 @@ else ()
         platform-posix
         app-posix-module
         freertos_kernel
-        cJSON
         lvgl
     )
 
@@ -202,13 +195,38 @@ if (DEFINED ENV{ESP_IDF_VERSION})
     endif ()
 
     if (NOT DEFINED TACTILITY_SKIP_SPIFFS)
-        # Read-write (only when user data lives on the internal flash partition)
-        if (CONFIG_TT_ROOT_PATH STREQUAL "/data")
-            # The partition starts empty. Data/data is the folder of the simulator and must not end up in the image.
-            file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/data_image")
-            fatfs_create_spiflash_image(data "${CMAKE_BINARY_DIR}/data_image" FLASH_IN_PROJECT PRESERVE_TIME)
-        endif ()
+        # Every FAT partition of the partition table starts empty.
+        # Data/data is the folder of the simulator and must not end up in an image.
+        # ESP-IDF accepts a type and subtype by name or by number, as does Buildscripts/DevicetreeCompiler/source/partition_table.py
+        set(TT_DATA_PARTITION_TYPES data 1 0x1 0x01)
+        set(TT_FAT_PARTITION_SUBTYPES fat 129 0x81)
+        file(STRINGS "${PARTITION_CSV_PATH}" PARTITION_LINES)
+        foreach (partition_line IN LISTS PARTITION_LINES)
+            string(STRIP "${partition_line}" partition_line)
+            if (partition_line STREQUAL "" OR partition_line MATCHES "^#")
+                continue ()
+            endif ()
+            string(REPLACE "," ";" partition_columns "${partition_line}")
+            list(LENGTH partition_columns partition_column_count)
+            if (partition_column_count LESS 3)
+                continue ()
+            endif ()
+            list(GET partition_columns 0 fat_partition)
+            list(GET partition_columns 1 partition_type)
+            list(GET partition_columns 2 partition_subtype)
+            string(STRIP "${fat_partition}" fat_partition)
+            string(STRIP "${partition_type}" partition_type)
+            string(STRIP "${partition_subtype}" partition_subtype)
+            string(TOLOWER "${partition_type}" partition_type)
+            string(TOLOWER "${partition_subtype}" partition_subtype)
+            if (partition_type IN_LIST TT_DATA_PARTITION_TYPES AND partition_subtype IN_LIST TT_FAT_PARTITION_SUBTYPES)
+                file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/${fat_partition}_image")
+                fatfs_create_spiflash_image(${fat_partition} "${CMAKE_BINARY_DIR}/${fat_partition}_image" FLASH_IN_PROJECT PRESERVE_TIME)
+            endif ()
+        endforeach ()
     endif ()
+
+    set(DEVICETREE_ARGUMENTS "--partition-table=${PARTITION_CSV_PATH}")
 else ()
     list(APPEND TACTILITY_REQUIRES_LIST
         SDL2::SDL2-static
@@ -238,7 +256,7 @@ endif ()
 # enumerate. BYPRODUCTS still wires a proper dependency for the sources that consume the output.
 add_custom_target(Generated ALL
     COMMAND python "${CMAKE_SOURCE_DIR}/Buildscripts/DevicetreeCompiler/compile.py"
-        "${DEVICETREE_LOCATION}" "${GENERATED_DIR}"
+        "${DEVICETREE_LOCATION}" "${GENERATED_DIR}" ${DEVICETREE_ARGUMENTS}
     BYPRODUCTS "${GENERATED_DIR}/devicetree.c" "${GENERATED_DIR}/devicetree.h"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     COMMENT "Generating devicetree source files..."
@@ -251,14 +269,49 @@ target_include_directories(${COMPONENT_LIB} PRIVATE "${GENERATED_DIR}")
 add_dependencies(${COMPONENT_LIB} Generated)
 
 #
+# Languages: the parts of the language packs that the firmware embeds, see Buildscripts/language-setup.py
+#
+
+set(LANGUAGE_SETUP_DIR "${GENERATED_DIR}/language_system")
+file(GLOB LANGUAGE_SETUP_INPUTS CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/Translations/*/*.po"
+    "${CMAKE_SOURCE_DIR}/Translations/packs/*/characters.txt"
+    "${CMAKE_SOURCE_DIR}/Tactility/Fonts/NotoSans*-Regular.ttf"
+)
+# The list of inputs, which only changes on disk when the list changes, so a removed input makes the files again
+list(JOIN LANGUAGE_SETUP_INPUTS "\n" LANGUAGE_SETUP_INPUT_LIST)
+file(CONFIGURE OUTPUT "${GENERATED_DIR}/language_system_inputs.txt" CONTENT "${LANGUAGE_SETUP_INPUT_LIST}\n")
+add_custom_command(
+    OUTPUT "${GENERATED_DIR}/language_system.stamp"
+    COMMAND python "${CMAKE_SOURCE_DIR}/Buildscripts/language-setup.py" "${LANGUAGE_SETUP_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E touch "${GENERATED_DIR}/language_system.stamp"
+    DEPENDS
+        "${CMAKE_SOURCE_DIR}/Buildscripts/language-setup.py"
+        "${CMAKE_SOURCE_DIR}/Buildscripts/languages.py"
+        "${CMAKE_SOURCE_DIR}/Buildscripts/TactilitySDK/Tools/po2tlc.py"
+        "${GENERATED_DIR}/language_system_inputs.txt"
+        ${LANGUAGE_SETUP_INPUTS}
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    COMMENT "Generating language setup files..."
+)
+add_custom_target(GeneratedLanguageSetup ALL
+    DEPENDS "${GENERATED_DIR}/language_system.stamp"
+)
+
+#
 # Assets: Data/system embedded as C byte arrays
 #
 
 # Rewrites its outputs only when the content changes. The assets are the whole Data/system tree,
 # so no fixed DEPENDS list is kept. Files in the device's system/ folder replace the ones with the same path.
+# The files of Data/system_resources are downloaded from the CDN. The simulator embeds them too, as its default font size depends on its window.
+set(REMOTE_ASSET_ARGUMENTS --remote "${CMAKE_SOURCE_DIR}/Data/system_resources" --remote "${DEVICETREE_LOCATION}/system_resources")
+if (NOT DEFINED ENV{ESP_IDF_VERSION})
+    list(APPEND REMOTE_ASSET_ARGUMENTS --embed-remote)
+endif ()
 add_custom_target(GeneratedAssets ALL
-    COMMAND python "${CMAKE_SOURCE_DIR}/Buildscripts/generate-assets.py"
-        "${CMAKE_SOURCE_DIR}/Data/system" "${GENERATED_DIR}" "${DEVICETREE_LOCATION}/system"
+    COMMAND python "${CMAKE_SOURCE_DIR}/Buildscripts/generate-assets.py" ${REMOTE_ASSET_ARGUMENTS}
+        "${CMAKE_SOURCE_DIR}/Data/system" "${GENERATED_DIR}" "${DEVICETREE_LOCATION}/system" "${LANGUAGE_SETUP_DIR}"
     BYPRODUCTS "${GENERATED_DIR}/generated_assets.c" "${GENERATED_DIR}/generated_assets.h"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     COMMENT "Generating asset source files..."
@@ -266,39 +319,29 @@ add_custom_target(GeneratedAssets ALL
 set_source_files_properties("${GENERATED_DIR}/generated_assets.c" PROPERTIES GENERATED TRUE)
 set_source_files_properties("${GENERATED_DIR}/generated_assets.h" PROPERTIES GENERATED TRUE)
 target_sources(${COMPONENT_LIB} PRIVATE "${GENERATED_DIR}/generated_assets.c")
+add_dependencies(GeneratedAssets GeneratedLanguageSetup)
 add_dependencies(${COMPONENT_LIB} GeneratedAssets)
 
 #
-# Translations: the PO files of Translations/<domain> compiled to catalogs and embedded as C byte arrays
+# Build identity: the git commit and the build time
 #
 
-set(CATALOG_GENERATOR "${CMAKE_SOURCE_DIR}/Buildscripts/l10n/generate-catalogs.py")
-# Devices without CONFIG_TT_LANGUAGE_SELECTION only have English, so no catalogs are embedded
-set(CATALOG_ARGUMENTS "")
-if (DEFINED ENV{ESP_IDF_VERSION})
-    if (NOT CONFIG_TT_LANGUAGE_SELECTION)
-        set(CATALOG_ARGUMENTS "--english-only")
-    endif ()
-elseif (NOT TT_SIM_LANGUAGE_SELECTION)
-    set(CATALOG_ARGUMENTS "--english-only")
-endif ()
-# Runs on every build, so removing or adding a PO file is noticed. It rewrites its outputs only when the content changes.
-add_custom_target(GeneratedCatalogs ALL
-    COMMAND python "${CATALOG_GENERATOR}" ${CATALOG_ARGUMENTS} "${CMAKE_SOURCE_DIR}/Translations" "${GENERATED_DIR}"
-    BYPRODUCTS "${GENERATED_DIR}/generated_catalogs.c" "${GENERATED_DIR}/generated_catalogs.h"
+add_custom_target(GeneratedBuildInfo ALL
+    COMMAND python "${CMAKE_SOURCE_DIR}/Buildscripts/generate-build-info.py"
+        "${CMAKE_SOURCE_DIR}" "${GENERATED_DIR}" "${CMAKE_BINARY_DIR}/build_info.json" "${TACTILITY_VERSION}"
+    BYPRODUCTS "${GENERATED_DIR}/build_info.c" "${CMAKE_BINARY_DIR}/build_info.json"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    COMMENT "Generating translation catalogs..."
+    COMMENT "Generating build info..."
 )
-set_source_files_properties("${GENERATED_DIR}/generated_catalogs.c" PROPERTIES GENERATED TRUE)
-set_source_files_properties("${GENERATED_DIR}/generated_catalogs.h" PROPERTIES GENERATED TRUE)
-target_sources(${COMPONENT_LIB} PRIVATE "${GENERATED_DIR}/generated_catalogs.c")
-add_dependencies(${COMPONENT_LIB} GeneratedCatalogs)
+set_source_files_properties("${GENERATED_DIR}/build_info.c" PROPERTIES GENERATED TRUE)
+target_sources(${COMPONENT_LIB} PRIVATE "${GENERATED_DIR}/build_info.c")
+add_dependencies(${COMPONENT_LIB} GeneratedBuildInfo)
 
 #
 # Fonts: the binfont files of the device's default font size, embedded as C byte arrays
 #
 
-# The fonts are rasterized by a tool that is built with the host compiler. Without one the table stays empty.
+# The fonts are rasterized by a tool that is built with the host compiler, which the build requires.
 if (DEFINED ENV{ESP_IDF_VERSION})
     set(fonts_simulator 0)
 else ()
@@ -308,10 +351,13 @@ set(FONT_GENERATOR "${CMAKE_SOURCE_DIR}/Buildscripts/generate-fonts.py")
 # The generator reads the device DTS files, the font assets and the icon/version sources. Track
 # them so an incremental build picks up a changed TTF or codepoint list.
 file(GLOB DEVICE_FONT_INPUTS CONFIGURE_DEPENDS "${DEVICETREE_LOCATION}/*.dts")
+# The Setup fonts of the languages with a language pack
+list(APPEND DEVICE_FONT_INPUTS "${GENERATED_DIR}/language_system.stamp" "${CMAKE_SOURCE_DIR}/Buildscripts/languages.py")
 list(APPEND DEVICE_FONT_INPUTS
-    "${CMAKE_SOURCE_DIR}/Data/system/fonts/AdwaitaSans.ttf"
-    "${CMAKE_SOURCE_DIR}/Data/system/fonts/AdwaitaMono.ttf"
-    "${CMAKE_SOURCE_DIR}/Data/system/fonts/MaterialSymbolsRounded.ttf"
+    "${CMAKE_SOURCE_DIR}/Data/system_resources/fonts/AdwaitaSans.ttf"
+    "${CMAKE_SOURCE_DIR}/Data/system_resources/fonts/AdwaitaMono.ttf"
+    "${CMAKE_SOURCE_DIR}/Data/system_resources/fonts/NotoEmoji.ttf"
+    "${CMAKE_SOURCE_DIR}/Data/system_resources/fonts/MaterialSymbolsRounded.ttf"
     "${CMAKE_SOURCE_DIR}/Data/system/fonts/MaterialSymbolsRounded.codepoints"
     "${CMAKE_SOURCE_DIR}/Tactility/Private/Tactility/lvgl/FontVersions.h"
     "${CMAKE_SOURCE_DIR}/Modules/lvgl-module/source/icon_names.c"
@@ -330,7 +376,7 @@ file(GLOB_RECURSE BINFONT_TOOL_INPUTS CONFIGURE_DEPENDS
 add_custom_command(
     OUTPUT "${GENERATED_DIR}/generated_fonts.c" "${GENERATED_DIR}/generated_fonts.h"
     COMMAND python "${FONT_GENERATOR}"
-        "${DEVICETREE_LOCATION}" ${fonts_simulator} "${GENERATED_DIR}"
+        "${DEVICETREE_LOCATION}" ${fonts_simulator} "${GENERATED_DIR}" "${LANGUAGE_SETUP_DIR}/languages"
     DEPENDS "${FONT_GENERATOR}" "${DEVICETREE_LOCATION}/device.properties"
         ${DEVICE_FONT_INPUTS} ${BINFONT_TOOL_INPUTS}
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"

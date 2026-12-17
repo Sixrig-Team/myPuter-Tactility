@@ -8,6 +8,54 @@ Website: https://github.com/GNOME/adwaita-fonts
 
 License: [SIL Open Font License 1.1](https://raw.githubusercontent.com/GNOME/adwaita-fonts/refs/heads/main/LICENSE)
 
+### Noto Emoji
+
+The monochrome Noto Emoji font is used.
+
+Website: https://github.com/googlefonts/noto-emoji
+
+License: [SIL Open Font License 1.1](https://raw.githubusercontent.com/google/fonts/main/ofl/notoemoji/OFL.txt)
+
+### Noto Sans SC
+
+The Simplified Chinese language pack uses a subset of the Noto Sans SC font. It isn't part of the firmware, except for the characters of the Setup texts.
+
+Website: https://github.com/notofonts/noto-cjk
+
+License: [SIL Open Font License 1.1](https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/OFL.txt)
+
+### Noto Sans TC
+
+The Traditional Chinese language pack uses a subset of the Noto Sans TC font. It isn't part of the firmware, except for the characters of the Setup texts.
+
+Website: https://github.com/notofonts/noto-cjk
+
+License: [SIL Open Font License 1.1](https://raw.githubusercontent.com/google/fonts/main/ofl/notosanstc/OFL.txt)
+
+### Noto Sans JP
+
+The Japanese language pack uses a subset of the Noto Sans JP font. It isn't part of the firmware, except for the characters of the Setup texts.
+
+Website: https://github.com/notofonts/noto-cjk
+
+License: [SIL Open Font License 1.1](https://raw.githubusercontent.com/google/fonts/main/ofl/notosansjp/OFL.txt)
+
+### Noto Sans KR
+
+The Korean language pack uses a subset of the Noto Sans KR font. It isn't part of the firmware, except for the characters of the Setup texts.
+
+Website: https://github.com/notofonts/noto-cjk
+
+License: [SIL Open Font License 1.1](https://raw.githubusercontent.com/google/fonts/main/ofl/notosanskr/OFL.txt)
+
+### Table of General Standard Chinese Characters
+
+The character list of the Simplified Chinese language pack comes from this project.
+
+Website: https://github.com/jaywcjlove/table-of-general-standard-chinese-characters
+
+License: [MIT License](https://github.com/jaywcjlove/table-of-general-standard-chinese-characters/blob/main/LICENSE)
+
 ### BreezyBox
 
 This project used code from the BreezyBox project.
@@ -75,13 +123,13 @@ Website: https://github.com/kosma/minmea
 
 License: [WTFPL](https://github.com/kosma/minmea/blob/master/LICENSE.grants), [LGPL 3.0](https://github.com/kosma/minmea/blob/master/LICENSE.LGPL-3.0), [MIT](https://github.com/kosma/minmea/blob/master/LICENSE.MIT)
 
-### Meshtastic Firmware
+### Meshtastic Protobufs
 
-Parts of the Meshtastic firmware are used in `gps-meshtastic-module`. This module is included by the `Tactility/` and `Firmware/` projects.
+The Meshtastic protocol definitions (`Libraries/meshtastic-protobufs`) and the nanopb code generated from them are used in `Modules/mesh-meshtastic-module`, which is licensed under GPL v3.0.
 
-Website: https://github.com/meshtastic/firmware
+Website: https://github.com/meshtastic/protobufs
 
-License: [GPL v3.0](https://github.com/meshtastic/firmware/blob/master/LICENSE)
+License: [GPL v3.0](https://github.com/meshtastic/protobufs/blob/master/LICENSE)
 
 ### BQ27220 Driver
 

@@ -34,13 +34,13 @@ public:
     struct Settings {
         /** The kernel device, passed to callbacks */
         Device* device;
+        /** Optional antenna switch associated with the radio */
+        Device* antenna_switch;
         /** The parent SPI controller device, for the SPI controller bus lock */
         Device* spi_controller;
         spi_host_device_t spi_host;
         int spi_frequency_hz;
-        // CS/RESET/BUSY are native SoC GPIO numbers: the RadioLib HAL drives them directly
-        // through ESP-IDF, so they can't sit behind an IO expander (unlike enable/antenna-select,
-        // which the driver-registration layer resolves through the GPIO descriptor API).
+        // CS/RESET/BUSY are native SoC GPIO numbers driven directly by the RadioLib HAL.
         gpio_num_t pin_cs;
         gpio_num_t pin_reset;
         gpio_num_t pin_busy;
@@ -70,6 +70,37 @@ private:
         Present,
     };
 
+    struct Response {
+        error_t result = ERROR_NONE;
+        float rssi = 0.0f;
+        bool receiving = false;
+    };
+
+    enum class ChannelState {
+        Clear,
+        Busy,
+        Failed,
+    };
+
+    /** The parameters of the running modem, copied when it starts. Radio thread only. */
+    struct ActiveConfig {
+        enum RadioModulation modulation = RADIO_MODULATION_NONE;
+        int8_t power = 0;
+        int32_t frequency = 0;
+        int32_t bandwidth = 0;
+        uint8_t spreadingFactor = 0;
+        uint8_t codingRate = 0;
+        uint8_t syncWord = 0;
+        uint16_t preambleLength = 0;
+        int32_t bitRate = 0;
+        int32_t frequencyDeviation = 0;
+        bool narrowGrid = false;
+        bool boostedGain = false;
+        int32_t currentLimit = 0;
+        bool lbt = false;
+        int32_t lbtRssiThreshold = 0;
+    };
+
     const Settings settings;
     RadioParts* parts;
     mutable RecursiveMutex mutex = {};
@@ -78,21 +109,30 @@ private:
     Mutex requestMutex = {};
     EventGroupHandle_t responses = nullptr;
     Request pendingRequest = Request::None;
-    error_t requestResult = ERROR_NONE;
-    float requestRssi = 0.0f;
-    bool requestReceiving = false;
+    /** Identifies the pending request, so a late response to an earlier one isn't taken for its response */
+    uint32_t requestSequence = 0;
+    uint32_t responseSequence = 0;
+    Response response;
 
     Thread* thread = nullptr;
     bool threadInterrupted = false;
+    /** The thread is being joined, so the radio can't be enabled or disabled */
+    bool stopping = false;
+    ActiveConfig active;
 
     enum RadioState state = RADIO_STATE_OFF;
     enum RadioModulation modulation = RADIO_MODULATION_NONE;
 
     tt::std::deque<TxItem> txQueue;
     TxItem currentTx;
+    /** The modem keeps receiving the packet that held back a transmission, so doListen() mustn't restart RX */
+    bool resumeReceive = false;
+    // State of isReceptionInProgress(), owned by the radio thread
+    TickType_t receptionSeenAt = 0;
+    bool headerSeen = false;
     RadioTxId lastTxId = 0;
 
-    // Parameter store, applied on the next doBegin(). Frequencies/rates are held in base SI
+    // Parameter store, copied to the active config on the next doBegin(). Frequencies/rates are held in base SI
     // units (Hz, bit/s) and converted to RadioLib's MHz/kHz/kbps floats in doBegin().
     int8_t power = -9;
     int32_t frequency = 150000000; // Hz
@@ -127,13 +167,13 @@ private:
     size_t getTxQueueSize() const;
     TxItem popNextQueuedTx();
 
-    void registerDio1Isr();
+    bool registerDio1Isr();
     void unregisterDio1Isr();
 
-    error_t performRequest(Request request);
+    error_t performRequest(Request request, Response* result);
     void handleRequest();
-    bool isChannelBusy();
-    bool waitForClearChannel();
+    ChannelState getChannelState();
+    ChannelState waitForClearChannel();
 
     error_t setBaseParameter(enum RadioParameter parameter, int32_t value);
     error_t setLoraParameter(enum RadioParameter parameter, int32_t value);
@@ -147,6 +187,12 @@ private:
     int doBegin(enum RadioModulation beginModulation);
     void doEnd();
     void doTransmit();
+    /**
+     * Whether the modem is receiving a packet, which a transmission would abort. Like MeshCore, a detected preamble counts
+     * until a header could have followed it, and a valid header until the longest payload could have ended, as noise
+     * can set these flags too. Radio thread only.
+     */
+    bool isReceptionInProgress();
     bool doListen();
     void doReceive();
 
@@ -170,6 +216,7 @@ public:
 
     enum RadioState getState() const;
     error_t setEnabled(bool enabled);
+    error_t setAntenna(uint32_t antenna);
     error_t setModulation(enum RadioModulation newModulation);
     enum RadioModulation getModulation() const;
 

@@ -37,6 +37,24 @@ error_t app_manager_remove(const char* id);
 error_t app_manager_find_manifest(const char* id, struct AppManifest* out_manifest);
 
 /**
+ * Sets the extensions of the files that a registered app opens, replacing the ones it had.
+ * app_manager_remove() removes them.
+ * @param[in] extensions comma-separated, without dots and case-insensitive, e.g. "txt,md". Empty removes them.
+ * @retval ERROR_INVALID_ARGUMENT an extension is empty, longer than APP_FILE_EXTENSION_LENGTH or not alphanumeric
+ * @retval ERROR_NOT_FOUND no manifest with this id is registered
+ * @retval ERROR_NONE on success
+ */
+error_t app_manager_set_file_extensions(const char* app_id, const char* extensions);
+
+/**
+ * Finds the app that handles the extension of the file at @a path. When several apps handle it, the lowest app id wins.
+ * @param[out] out_app_id the app id on success
+ * @retval ERROR_NOT_FOUND the file has no extension or no app handles it
+ * @retval ERROR_NONE on success
+ */
+error_t app_manager_find_file_handler(const char* path, AppId* out_app_id);
+
+/**
  * Calls `@a` visitor once for every registered manifest. Iteration order is unspecified.
  * `@warning` `@a` visitor runs with app-module's internal registry lock held. Do not call any
  * app_manager_*() function from inside `@a` visitor - copy out what you need and act on it after
@@ -94,11 +112,15 @@ struct AppPackage {
     struct PackageSummary package;
     /** The result of app_package_manifest_is_compatible() when the package was registered. */
     bool compatible;
+    /** The result of app_package_manifest_is_sdk_compatible() when the package was registered. */
+    bool sdk_compatible;
     /** How many entries @a app_ids points to. */
     size_t app_id_count;
     /** Valid only for the duration of the app_manager_for_each_package() call that produced
      * this - copy out what's needed before returning from the visitor. */
     const char* const* app_ids;
+    /** Compatible apart from target_sdk when the package was registered: its apps can be started. */
+    bool runnable;
 };
 
 typedef void (*AppPackageVisitorFn)(const struct AppPackage* pkg, void* context);
@@ -137,6 +159,23 @@ struct AppStreamBinding {
  * AppMainFn/AppLoaderApi::run(), not by calling this on itself.
  */
 error_t app_manager_stop(AppInstanceId app_instance_id);
+
+/**
+ * Resolves an instance id to the manifest id of the app it was started from.
+ *
+ * Use this instead of app_manager_get_topmost_app_id() when a component needs its own app's
+ * identity: the topmost app can change while a dialog or another instance is started, while the
+ * instance id is stable for the lifetime of the task.
+ *
+ * @param[in] app_instance_id the instance id (see app_scheduler_current_app_id())
+ * @param[out] buffer always NULL-terminated on return, even on failure (empty string if
+ * @a buffer_size == 0 - nothing is written in that case; otherwise at least "" is written)
+ * @retval ERROR_NOT_FOUND the instance is unknown, or it has no manifest (a location-only start)
+ * @retval ERROR_BUFFER_OVERFLOW @a buffer_size is too small to hold the id (including the NULL
+ * terminator)
+ * @retval ERROR_NONE on success
+ */
+error_t app_manager_get_app_id(AppInstanceId app_instance_id, char* buffer, size_t buffer_size);
 
 /** @return the instance's current state, or APP_INSTANCE_STATE_STOPPED if the id is unknown. */
 AppInstanceState app_manager_get_state(AppInstanceId app_instance_id);

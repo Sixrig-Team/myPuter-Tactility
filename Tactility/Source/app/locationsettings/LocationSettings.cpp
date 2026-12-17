@@ -11,7 +11,7 @@
 
 #include <gps/gps.h>
 #include <gps/gps_settings.h>
-#include <gps_generic/gps_generic.h>
+#include <gps_uart/gps_uart.h>
 
 #include <location/location.h>
 
@@ -37,7 +37,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
-#include <format>
+#include <tactility/string/Format.hpp>
 #include <iterator>
 #include <localisation/tr.h>
 
@@ -110,11 +110,9 @@ std::string getStatusText() {
     if (location_get(&location) != ERROR_NONE) {
         return tr("Waiting for location...");
     }
-    std::string text;
-    auto output = ::std::back_inserter(text);
-    ::std::format_to(output, "{:.5f}, {:.5f}", location.latitude, location.longitude);
+    std::string text = tt::string::format("%.5f, %.5f", location.latitude, location.longitude).c_str();
     if (!::std::isnan(location.horizontal_accuracy)) {
-        ::std::format_to(output, " (±{:.0f} m)", location.horizontal_accuracy);
+        text += tt::string::format(" (±%.0f m)", static_cast<double>(location.horizontal_accuracy)).c_str();
     }
     text += i18n::format(tr("\nSource: {}"), { location.provider });
     return text;
@@ -245,8 +243,8 @@ std::string getConnectionDescription(Device* device) {
     auto* parent = device_get_parent(device);
     std::string result = parent != nullptr ? parent->name : "";
     if (device_is_compatible(device, "tactility,gps-generic")) {
-        const auto* config = static_cast<const GpsConfig*>(device->config);
-        ::std::format_to(::std::back_inserter(result), " {} bps", config->baud_rate);
+        const auto* config = static_cast<const GpsUartConfig*>(device->config);
+        result += tt::string::format(" %lu bps", static_cast<unsigned long>(config->baud_rate)).c_str();
     }
     return result;
 }
@@ -346,8 +344,13 @@ void createSubscribers(Context* ctx, lv_obj_t* parent) {
     lv_obj_set_size(card, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_left(title, lv_obj_get_style_pad_left(card, LV_PART_MAIN), LV_STATE_DEFAULT);
+    lv_obj_set_style_pad_all(card, 0, LV_STATE_DEFAULT);
 
+    // The card provides the background
     ctx->subscribersList = lvgl_list_create(card);
+    lv_obj_set_size(ctx->subscribersList, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(ctx->subscribersList, LV_OPA_TRANSP, LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(ctx->subscribersList, 0, LV_STATE_DEFAULT);
     ctx->shownSubscribers.clear();
 }
 

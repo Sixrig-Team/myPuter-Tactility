@@ -4,12 +4,29 @@
 #include <app/package_manifest.h>
 #include <app/private/package_manifest_parsing.h>
 
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <string>
 #include <vector>
 
 namespace {
+
+struct FirmwareVersion {
+    unsigned major = 0;
+    unsigned minor = 0;
+    unsigned patch = 0;
+};
+
+FirmwareVersion firmware_version() {
+    FirmwareVersion version;
+    REQUIRE_EQ(sscanf(TT_VERSION, "%u.%u.%u", &version.major, &version.minor, &version.patch), 3);
+    return version;
+}
+
+std::string make_version(unsigned major, unsigned minor, unsigned patch) {
+    return std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
+}
 
 std::map<std::string, std::string> minimal_v3_properties() {
     return {
@@ -90,7 +107,7 @@ TEST_CASE("package manifest v3: an invalid cleanup rejects the manifest") {
 
 TEST_CASE("package manifest compatibility: requires_device_id must list this device, if set") {
     PackageManifest package {};
-    strcpy(package.target_sdk, "0.8.0");
+    strcpy(package.target_sdk, TT_VERSION);
     CHECK(app_package_manifest_is_compatible(&package));
 
     strcpy(package.requires_device_id, CONFIG_TT_DEVICE_ID);
@@ -109,39 +126,56 @@ TEST_CASE("package manifest compatibility: requires_device_id must list this dev
 
 TEST_CASE("package manifest compatibility: requires_ram must fit in total RAM") {
     PackageManifest package {};
-    strcpy(package.target_sdk, "0.8.0");
+    strcpy(package.target_sdk, TT_VERSION);
     package.requires_ram = 1;
     CHECK(app_package_manifest_is_compatible(&package));
 }
 
 TEST_CASE("package manifest compatibility: target_sdk can't be newer than the firmware") {
+    const auto firmware = firmware_version();
     PackageManifest package {};
     strcpy(package.target_sdk, TT_VERSION);
     CHECK(app_package_manifest_is_compatible(&package));
 
     // The tag is ignored
-    strcpy(package.target_sdk, "0.8.0");
-    CHECK(app_package_manifest_is_compatible(&package));
-
-    strcpy(package.target_sdk, "0.0.1");
+    strcpy(package.target_sdk, make_version(firmware.major, firmware.minor, firmware.patch).c_str());
     CHECK(app_package_manifest_is_compatible(&package));
 
     strcpy(package.target_sdk, "99.0.0");
     CHECK_FALSE(app_package_manifest_is_compatible(&package));
 
-    strcpy(package.target_sdk, "0.99.0");
+    strcpy(package.target_sdk, make_version(firmware.major, firmware.minor + 1, 0).c_str());
     CHECK_FALSE(app_package_manifest_is_compatible(&package));
 
-    strcpy(package.target_sdk, "0.8.99");
-    CHECK_FALSE(app_package_manifest_is_compatible(&package));
+    // Patch releases don't change the SDK
+    strcpy(package.target_sdk, make_version(firmware.major, firmware.minor, firmware.patch + 1).c_str());
+    CHECK(app_package_manifest_is_compatible(&package));
 
     strcpy(package.target_sdk, "latest");
     CHECK_FALSE(app_package_manifest_is_compatible(&package));
 }
 
+TEST_CASE("package manifest compatibility: target_sdk must have the major version of the firmware, or major and minor before 1.0.0") {
+    const auto firmware = firmware_version();
+    PackageManifest package {};
+    if (firmware.major == 0) {
+        if (firmware.minor > 0) {
+            strcpy(package.target_sdk, make_version(0, firmware.minor - 1, 0).c_str());
+            CHECK_FALSE(app_package_manifest_is_compatible(&package));
+        }
+        strcpy(package.target_sdk, make_version(0, firmware.minor, 0).c_str());
+        CHECK(app_package_manifest_is_compatible(&package));
+    } else {
+        strcpy(package.target_sdk, make_version(firmware.major - 1, 0, 0).c_str());
+        CHECK_FALSE(app_package_manifest_is_compatible(&package));
+        strcpy(package.target_sdk, make_version(firmware.major, 0, 0).c_str());
+        CHECK(app_package_manifest_is_compatible(&package));
+    }
+}
+
 TEST_CASE("package manifest compatibility: target_platforms must list this platform, if set") {
     PackageManifest package {};
-    strcpy(package.target_sdk, "0.8.0");
+    strcpy(package.target_sdk, TT_VERSION);
     CHECK(app_package_manifest_is_compatible(&package));
 
     strcpy(package.target_platforms, "other-platform");
@@ -216,4 +250,94 @@ TEST_CASE("package manifest v3: an invalid module binary name rejects the manife
         std::vector<std::string> binaries;
         CHECK_EQ(parse_module_binaries(properties, binaries), ERROR_INVALID_ARGUMENT);
     }
+}
+
+TEST_CASE("package manifest v3: extensions default to none") {
+    PackageManifest package {};
+    AppManifestBinding bindings[1];
+    bindings[0].extensions[0] = 'x';
+    REQUIRE_EQ(package_manifest_parse_v3(minimal_v3_properties(), package, bindings, 1), ERROR_NONE);
+    CHECK_EQ(std::string(bindings[0].extensions), "");
+}
+
+TEST_CASE("package manifest v3: extensions are a comma-separated list") {
+    auto properties = minimal_v3_properties();
+    properties["app.0.extensions"] = "lua,JSON";
+    PackageManifest package {};
+    AppManifestBinding bindings[1] {};
+    REQUIRE_EQ(package_manifest_parse_v3(properties, package, bindings, 1), ERROR_NONE);
+    CHECK_EQ(std::string(bindings[0].extensions), "lua,JSON");
+}
+
+TEST_CASE("package manifest v3: invalid extensions reject the manifest") {
+    for (const char* value : { "", ",", "lua,", ".lua", "a.b", "a b", "abcdefghijklmnop" }) {
+        CAPTURE(value);
+        auto properties = minimal_v3_properties();
+        properties["app.0.extensions"] = value;
+        PackageManifest package {};
+        CHECK_EQ(parse(properties, package), ERROR_INVALID_ARGUMENT);
+    }
+}
+
+TEST_CASE("package manifest: a translated name is found for the locale, then for the language") {
+    auto properties = minimal_v3_properties();
+    properties["app.0.name.de-DE"] = "Uhr";
+    properties["app.0.name.ja"] = "時計";
+    std::string name;
+    REQUIRE_EQ(package_manifest_find_localised_name(properties, "test.package.app", "de-DE", name), ERROR_NONE);
+    CHECK_EQ(name, "Uhr");
+    REQUIRE_EQ(package_manifest_find_localised_name(properties, "test.package.app", "ja-JP", name), ERROR_NONE);
+    CHECK_EQ(name, "時計");
+    CHECK_EQ(package_manifest_find_localised_name(properties, "test.package.app", "fr-FR", name), ERROR_NOT_FOUND);
+    CHECK_EQ(package_manifest_find_localised_name(properties, "other.app", "de-DE", name), ERROR_NOT_FOUND);
+}
+
+TEST_CASE("package manifest: a translated name belongs to its own app") {
+    auto properties = minimal_v3_properties();
+    properties["app.1.id"] = "test.package.second";
+    properties["app.1.name"] = "Second";
+    properties["app.1.binary"] = "second";
+    properties["app.1.name.de-DE"] = "Zweite";
+    std::string name;
+    CHECK_EQ(package_manifest_find_localised_name(properties, "test.package.app", "de-DE", name), ERROR_NOT_FOUND);
+    REQUIRE_EQ(package_manifest_find_localised_name(properties, "test.package.second", "de-DE", name), ERROR_NONE);
+    CHECK_EQ(name, "Zweite");
+}
+
+TEST_CASE("package manifest: translated names don't change how the manifest parses") {
+    auto properties = minimal_v3_properties();
+    properties["app.0.name.de-DE"] = "Uhr";
+    properties["name.de-DE"] = "Uhr";
+    PackageManifest package {};
+    AppManifestBinding bindings[1] {};
+    REQUIRE_EQ(package_manifest_parse_v3(properties, package, bindings, 1), ERROR_NONE);
+    CHECK_EQ(package.app_manifest_count, 1);
+    CHECK_EQ(std::string(bindings[0].manifest.name), "App");
+}
+
+TEST_CASE("package manifest: an invalid translated name is rejected") {
+    auto properties = minimal_v3_properties();
+    std::string name;
+    for (const char* value : { "", "Tab\tName", "\xC3", "\xC0\xAF", "\xED\xA0\x80", "123456789012345678901234567890123" }) {
+        CAPTURE(value);
+        properties["app.0.name.de-DE"] = value;
+        CHECK_EQ(package_manifest_find_localised_name(properties, "test.package.app", "de-DE", name), ERROR_INVALID_ARGUMENT);
+    }
+}
+
+TEST_CASE("app manifest: translated names may have any printable character") {
+    CHECK(app_manifest_localised_name_is_valid("Réveil"));
+    CHECK(app_manifest_localised_name_is_valid("시계"));
+    CHECK(app_manifest_localised_name_is_valid("Rechner (Pro)"));
+    CHECK(app_manifest_localised_name_is_valid("😀"));
+    // 11 characters of 3 bytes: 33 bytes
+    CHECK_FALSE(app_manifest_localised_name_is_valid("時時時時時時時時時時時"));
+}
+
+TEST_CASE("package manifest: translated names are only read from V3 manifests") {
+    auto properties = minimal_v3_properties();
+    properties["manifest.version"] = "0.2";
+    properties["app.0.name.de-DE"] = "Uhr";
+    std::string name;
+    CHECK_EQ(package_manifest_find_localised_name(properties, "test.package.app", "de-DE", name), ERROR_NOT_FOUND);
 }

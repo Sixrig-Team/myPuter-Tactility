@@ -3,6 +3,7 @@
 
 #include <tactility/filesystem/fs.h>
 #include <Tactility/TactilityPrivate.h>
+#include <Tactility/lvgl/Fonts.h>
 
 #ifdef ESP_PLATFORM
 #include <sdkconfig.h>
@@ -10,7 +11,7 @@
 
 #include <Tactility/TactilityConfig.h>
 #include <Tactility/file/File.h>
-#include <Tactility/service/audio/Audio.h>
+#include <Tactility/service/sound/Sound.h>
 #include <Tactility/settings/RadioSettings.h>
 
 #include <app/install.h>
@@ -30,7 +31,7 @@
 #include <tactility/filesystem/file_system.h>
 #include <tactility/log.h>
 
-#include <format>
+#include <tactility/string/Format.hpp>
 
 namespace tt {
 
@@ -45,8 +46,10 @@ namespace app {
     namespace alertdialog { extern const ::AppManifest manifest; }
     namespace apphub { extern const ::AppManifest manifest; }
     namespace appearancesettings { extern const ::AppManifest manifest; }
+    namespace fontsettings { extern const ::AppManifest manifest; }
     namespace apphubdetails { extern const ::AppManifest manifest; }
-    namespace audiosettings { extern const ::AppManifest manifest; }
+    namespace appdetails { extern const ::AppManifest manifest; }
+    namespace soundsettings { extern const ::AppManifest manifest; }
     namespace boot { extern const ::AppManifest manifest; }
     namespace development { extern const ::AppManifest manifest; }
     namespace developmentprompt { extern const ::AppManifest manifest; }
@@ -69,6 +72,7 @@ namespace app {
     namespace shell { extern const ::AppManifest manifest; extern const ::AppManifest sh_manifest; }
     namespace systeminfo { extern const ::AppManifest manifest; }
     namespace terminal { extern const ::AppManifest manifest; }
+    namespace terminalsettings { extern const ::AppManifest manifest; }
     namespace languagesettings { extern const ::AppManifest manifest; }
     namespace timedatesettings { extern const ::AppManifest manifest; }
     namespace meshchat {
@@ -111,6 +115,29 @@ namespace app {
 
 // endregion
 
+static void setFileExtensions(const char* appId, const char* extensions) {
+    if (app_manager_set_file_extensions(appId, extensions) != ERROR_NONE) {
+        LOG_E(TAG, "Failed to register the extensions of %s", appId);
+    }
+}
+
+/** The apps that open files of other apps, such as the Files app, find them by these extensions */
+static void registerFileExtensions() {
+    setFileExtensions(app::imageviewer::manifest.id, "png,jpg,jpeg,svg");
+    setFileExtensions(app::terminal::manifest.id, "sh");
+    setFileExtensions(app::notes::manifest.id,
+        "txt,md,rst,adoc,csv,tsv,log,diff,patch,"
+        "bash,awk,sed,tcl,"
+        "c,h,"
+        "py,lua,js,"
+        "yaml,yml,json,json5,toml,"
+        "ini,cfg,conf,config,properties,env,"
+        "gitignore,gitattributes,"
+        "html,htm,css,scss,sass,less,xml,svg,"
+        "codepoints"
+    );
+}
+
 // List of all apps excluding Boot app (as Boot app calls this function indirectly)
 static void registerInternalApps() {
     LOG_I(TAG, "Registering internal apps");
@@ -118,11 +145,15 @@ static void registerInternalApps() {
     app_manager_add(&app::alertdialog::manifest);
     app_manager_add(&app::apphub::manifest);
     app_manager_add(&app::apphubdetails::manifest);
-    if (service::audio::isAvailable()) {
-        app_manager_add(&app::audiosettings::manifest);
+    app_manager_add(&app::appdetails::manifest);
+    if (service::sound::isAvailable()) {
+        app_manager_add(&app::soundsettings::manifest);
     }
     if (device_exists_of_type(&DISPLAY_TYPE)) {
         app_manager_add(&app::appearancesettings::manifest);
+        if (lvgl::isFontChangeSupported()) {
+            app_manager_add(&app::fontsettings::manifest);
+        }
         app_manager_add(&app::display::manifest);
     }
     if (device_exists_of_type(&LED_STRIP_TYPE)) {
@@ -151,6 +182,7 @@ static void registerInternalApps() {
 #endif
     app_manager_add(&app::timedatesettings::manifest);
     app_manager_add(&app::terminal::manifest);
+    app_manager_add(&app::terminalsettings::manifest);
 #ifdef CONFIG_TT_TOUCH_CALIBRATION_SUPPORTED
     app_manager_add(&app::touchcalibration::manifest);
 #endif
@@ -185,9 +217,7 @@ static void registerInternalApps() {
 
     // Notifications also come from apps and services on devices without a radio
     app_manager_add(&app::notificationsettings::manifest);
-#if !defined(ESP_PLATFORM) || defined(CONFIG_TT_APP_HUB_ONLINE)
     app_manager_add(&app::softwaresettings::manifest);
-#endif
     app_manager_add(&app::standbysettings::manifest);
 
 #if defined(CONFIG_TINYUSB_MSC_ENABLED) && CONFIG_TINYUSB_MSC_ENABLED
@@ -223,6 +253,8 @@ static void registerInternalApps() {
         app_manager_add(&app::btmanage::manifest);
         app_manager_add(&app::btpeersettings::manifest);
     }
+
+    registerFileExtensions();
 }
 
 // Registers every mounted filesystem's app install directory with app-module (see
@@ -233,7 +265,7 @@ static void registerInstalledAppsFromFileSystems() {
         if (!file_system_is_mounted(fs)) return true;
         char path[128];
         if (file_system_get_path(fs, path, sizeof(path)) != ERROR_NONE) return true;
-        const auto app_path = std::format("{}/tactility/app", path);
+        const auto app_path = tt::string::format("%s/tactility/app", path);
         if (directory_exists(app_path.c_str())) {
             LOG_I(TAG, "Registering install path %s", app_path.c_str());
             app_manager_install_path_add(app_path.c_str());

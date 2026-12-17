@@ -35,11 +35,9 @@ def exit_with_error(message):
     sys.exit(1)
 
 def print_help():
-    print("Usage: python device.py [device_id] [arguments]\n\n")
+    print("Usage: python device.py [device_id] [--debug]\n")
     print(f"\t[device_id]            the device identifier (folder name in {DEVICES_DIRECTORY}/)")
-    print("\n")
-    print("Optional arguments:\n")
-    print("\t--dev                   developer options (limit to 4MB partition table)")
+    print("\t--debug                optimize for debugging and enable runtime checks")
 
 def get_properties_file_path(device_id: str):
     return os.path.join(DEVICES_DIRECTORY, device_id, "device.properties")
@@ -122,21 +120,21 @@ def get_system_bars_capability(device_properties: dict, key: str):
         exit_with_error(f"{key} must be 'any', 'split' or 'side', but was: '{capability}'")
     return capability
 
-def write_partition_table(output_file, device_properties: dict, is_dev: bool):
+def write_partition_table(output_file, device_properties: dict):
     flash_size = get_property_or_exit(device_properties, "hardware.flashSize")
     if not flash_size.endswith("MB"):
         exit_with_error("Flash size should be written as xMB or xxMB (e.g. 4MB, 16MB)")
     flash_size_number = flash_size[:-2]
-    uses_data_partition = get_root_path(device_properties) == "/data"
-    if flash_size_number == "4" and uses_data_partition:
-        exit_with_error("4MB devices must use an external storage.path such as /sdcard; there is no internal-storage partition table for 4MB flash")
-    variant = "no-sd" if uses_data_partition else "with-sd"
-    partition_filename = f"partitions-{flash_size_number}mb-{variant}.csv"
-    if is_dev:
-        dev_partition_filename = f"partitions-{flash_size_number}mb-{variant}-dev.csv"
-        if os.path.isfile(dev_partition_filename):
-            partition_filename = dev_partition_filename
-    print(f"Using partition table: {partition_filename}")
+    layout = get_property_or_default(device_properties, "hardware.partitionLayout", "app")
+    partition_filename = f"partitions-{flash_size_number}mb-{layout}.csv"
+    if not os.path.isfile(partition_filename):
+        exit_with_error(f"There is no partition table for hardware.partitionLayout={layout} with {flash_size} flash ({partition_filename} not found)")
+    with open(partition_filename, "r") as partition_file:
+        has_ota = any(line.startswith("ota_0") for line in partition_file)
+    print(f"Using partition table: {partition_filename} (OTA: {'yes' if has_ota else 'no'})")
+    if has_ota:
+        # A new firmware that doesn't finish booting is replaced by the previous one at the next reset
+        output_file.write("CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y\n")
     output_file.write("# Partition Table\n")
     output_file.write("CONFIG_PARTITION_TABLE_CUSTOM=y\n")
     output_file.write(f"CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"{partition_filename}\"\n")
@@ -215,8 +213,10 @@ def write_core_variables(output_file, device_properties: dict):
         output_file.write("CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y\n")
         # ESP-IDF 6.1 defaults to requiring chip rev >=v3.1; boards in this repo (e.g. m5stack-tab5)
         # ship v1.0 silicon, which that bootloader refuses to boot.
-        output_file.write("CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y\n")
-        output_file.write("CONFIG_ESP32P4_REV_MIN_100=y\n")
+        # Boards with v3.x silicon set hardware.esp32p4RevisionV3 and keep the ESP-IDF default.
+        if not get_boolean_property_or_false(device_properties, "hardware.esp32p4RevisionV3"):
+            output_file.write("CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y\n")
+            output_file.write("CONFIG_ESP32P4_REV_MIN_100=y\n")
         # The ECDSA peripheral doesn't exist on that silicon. Without this, every TLS handshake logs an error before
         # falling back to software verification.
         output_file.write("CONFIG_MBEDTLS_HARDWARE_ECDSA_VERIFY=n\n")
@@ -227,9 +227,6 @@ def write_flash_variables(output_file, device_properties: dict):
     output_file.write("# Flash\n")
     flash_size_number = flash_size[:-2]
     output_file.write(f"CONFIG_ESPTOOLPY_FLASHSIZE_{flash_size_number}MB=y\n")
-    if flash_size_number == "4":
-        output_file.write("# The firmware doesn't fit in 4MB of flash when it is optimized for debugging\n")
-        output_file.write("CONFIG_COMPILER_OPTIMIZATION_SIZE=y\n")
     flash_mode = get_property_or_default(device_properties, "hardware.flashMode", 'QIO')
     output_file.write(f"CONFIG_FLASHMODE_{flash_mode}=y\n")
     esptool_flash_freq = get_property_or_none(device_properties, "hardware.esptoolFlashFreq")
@@ -301,37 +298,32 @@ def write_spiram_variables(output_file, device_properties: dict):
         # Turns on both of the above
         output_file.write("CONFIG_SPIRAM_XIP_FROM_PSRAM=n\n")
 
-def write_iram_reduction(output_file, device_properties: dict):
-    # Without PSRAM, internal RAM is scarce: keep these in flash, which costs some speed
-    has_spiram = get_property_or_exit(device_properties, "hardware.spiRam")
-    if has_spiram == "true":
+def write_build_variables(output_file, device_properties: dict, debug: bool):
+    output_file.write("# Build\n")
+    if not debug:
+        output_file.write("CONFIG_COMPILER_OPTIMIZATION_SIZE=y\n")
         return
-    output_file.write("# Reduce IRAM usage on devices without PSRAM\n")
-    for option in (
-        "ESP_PHY_IRAM_OPT",
-        "LOG_IN_IRAM",
-        "ESP_TIMER_IN_IRAM",
-        "ESP_INTR_IN_IRAM",
-        "ESP_SYSTEM_IN_IRAM",
-        "LIBC_MISC_IN_IRAM",
-        "ESP_HW_SUPPORT_FUNC_IN_IRAM",
-        "SPI_FLASH_PLACE_FUNCTIONS_IN_IRAM",
-    ):
-        output_file.write(f"CONFIG_{option}=n\n")
-
-def write_app_hub_online(output_file, device_properties: dict):
-    has_spiram = get_property_or_exit(device_properties, "hardware.spiRam")
-    if has_spiram == "true":
-        return
-    # Devices without PSRAM don't have the memory for a TLS connection, so App Hub only handles the installed apps
-    output_file.write("# App Hub offline only on devices without PSRAM\n")
-    output_file.write("CONFIG_TT_APP_HUB_ONLINE=n\n")
+    if get_property_or_exit(device_properties, "hardware.flashSize") == "4MB":
+        print_warning("The firmware doesn't fit in 4MB of flash when it is optimized for debugging: it is optimized for size")
+        output_file.write("CONFIG_COMPILER_OPTIMIZATION_SIZE=y\n")
+    else:
+        output_file.write("CONFIG_COMPILER_OPTIMIZATION_DEBUG=y\n")
+    # Detects stack buffer overflows in functions with local arrays
+    output_file.write("CONFIG_COMPILER_STACK_CHECK_MODE_STRONG=y\n")
+    # Detects heap corruption and use after free
+    output_file.write("CONFIG_HEAP_POISONING_COMPREHENSIVE=y\n")
+    # Detects invalid LVGL objects (e.g. deleted ones).
+    # CONFIG_LV_USE_ASSERT_STYLE stays off: it adds a field to lv_style_t, which breaks apps built with the SDK.
+    output_file.write("CONFIG_LV_USE_ASSERT_NULL=y\n")
+    output_file.write("CONFIG_LV_USE_ASSERT_OBJ=y\n")
 
 def write_performance_improvements(output_file, device_properties: dict):
     idf_target = get_property_or_exit(device_properties, "hardware.target").lower()
     if idf_target == "esp32s3":
         output_file.write("# Performance improvement: Fixes glitches in the RGB display driver when rendering new screens/apps\n")
         output_file.write("CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y\n")
+        output_file.write("# Performance improvement: LVGL renders and lays out screens about 30% faster, for 16 kB of internal RAM\n")
+        output_file.write("CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y\n")
 
 def write_lvgl_variable_placeholders(output_file):
     output_file.write("# LVGL Placeholder\n")
@@ -412,6 +404,12 @@ def write_lvgl_variables(output_file, device_properties: dict):
     else:
         font_size = safe_int(font_size_text, f"Font size must be an integer, but was: '{font_size_text}'")
     output_file.write(f"CONFIG_TT_FONT_DEFAULT_SIZE={font_size}\n")
+    font_bpp_text = get_property_or_none(device_properties, "font.bitsPerPixel")
+    if font_bpp_text is not None:
+        font_bpp = safe_int(font_bpp_text, f"font.bitsPerPixel must be an integer, but was: '{font_bpp_text}'")
+        if font_bpp not in (1, 2, 4):
+            exit_with_error(f"font.bitsPerPixel must be 1, 2 or 4, but was: {font_bpp}")
+        output_file.write(f"CONFIG_TT_FONT_BPP={font_bpp}\n")
     montserrat_size = get_montserrat_size(font_size)
     output_file.write(f"CONFIG_LV_FONT_MONTSERRAT_{montserrat_size}=y\n")
     output_file.write(f"CONFIG_LV_FONT_DEFAULT_MONTSERRAT_{montserrat_size}=y\n")
@@ -534,16 +532,15 @@ def write_custom_sdkconfig(output_file, device_properties: dict):
             escaped_value = value.replace("\"", "\\\"")
             output_file.write(f"{key}={escaped_value}\n")
 
-def write_properties(output_file, device_properties: dict, device_id: str, is_dev: bool):
+def write_properties(output_file, device_properties: dict, device_id: str, debug: bool = False):
     write_defaults(output_file)
     output_file.write("\n\n")
     write_tactility_variables(output_file, device_properties, device_id)
     write_core_variables(output_file, device_properties)
     write_flash_variables(output_file, device_properties)
-    write_partition_table(output_file, device_properties, is_dev)
+    write_build_variables(output_file, device_properties, debug)
+    write_partition_table(output_file, device_properties)
     write_spiram_variables(output_file, device_properties)
-    write_iram_reduction(output_file, device_properties)
-    write_app_hub_online(output_file, device_properties)
     write_performance_improvements(output_file, device_properties)
     write_usb_variables(output_file, device_properties)
     write_bluetooth_variables(output_file, device_properties)
@@ -595,7 +592,7 @@ def resolve_device_id(device_id: str):
         exit_with_error(f"Ambiguous device identifier '{device_id}', matches: {', '.join(matches)}")
     exit_with_error(f"{device_id} is not a valid device identifier (no exact or partial match found in {DEVICES_DIRECTORY}/)")
 
-def main(device_id: str, is_dev: bool):
+def main(device_id: str, debug: bool):
     device_id = resolve_device_id(device_id)
     output_file_path = "sdkconfig"
     # Clean build dirs if target changes
@@ -606,19 +603,15 @@ def main(device_id: str, is_dev: bool):
     if os.path.isfile(output_file_path):
         os.remove(output_file_path)
     with open(output_file_path, "w") as output_file:
-        write_properties(output_file, device_properties, device_id, is_dev)
-    if is_dev:
-        dev_mode_postfix = " in dev mode"
-    else:
-        dev_mode_postfix = ""
-    print(f"Created sdkconfig for {device_id}{dev_mode_postfix}")
+        write_properties(output_file, device_properties, device_id, debug)
+    print(f"Created {'debug ' if debug else ''}sdkconfig for {device_id}")
 
 if __name__ == "__main__":
     if "--help" in sys.argv:
         print_help()
         sys.exit()
-    if len(sys.argv) < 2:
+    arguments = [argument for argument in sys.argv[1:] if not argument.startswith("--")]
+    if len(arguments) != 1:
         print_help()
         sys.exit()
-    is_dev = "--dev" in sys.argv
-    main(sys.argv[1], is_dev)
+    main(arguments[0], "--debug" in sys.argv)

@@ -14,30 +14,37 @@ list(FILTER TACTILITY_SOURCES EXCLUDE REGEX ".*/Main\\.cpp$")
 # Tactility's embedded assets, see Tactility/CMakeLists.txt
 set(GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/Generated")
 file(MAKE_DIRECTORY "${GENERATED_DIR}")
+set(LANGUAGE_SETUP_DIR "${GENERATED_DIR}/language_system")
+add_custom_target(TestsGeneratedLanguageSetup
+    COMMAND python "${CMAKE_SOURCE_DIR}/Buildscripts/language-setup.py" "${LANGUAGE_SETUP_DIR}"
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+)
 add_custom_target(TestsGeneratedAssets
-    COMMAND python "${CMAKE_SOURCE_DIR}/Buildscripts/generate-assets.py"
-        "${CMAKE_SOURCE_DIR}/Data/system" "${GENERATED_DIR}"
+    COMMAND python "${CMAKE_SOURCE_DIR}/Buildscripts/generate-assets.py" --remote "${CMAKE_SOURCE_DIR}/Data/system_resources" --embed-remote
+        "${CMAKE_SOURCE_DIR}/Data/system" "${GENERATED_DIR}" "${LANGUAGE_SETUP_DIR}"
     BYPRODUCTS "${GENERATED_DIR}/generated_assets.c" "${GENERATED_DIR}/generated_assets.h"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 add_custom_target(TestsGeneratedFonts
     COMMAND python "${CMAKE_SOURCE_DIR}/Buildscripts/generate-fonts.py"
-        "${CMAKE_SOURCE_DIR}/Devices/simulator" 1 "${GENERATED_DIR}"
+        "${CMAKE_SOURCE_DIR}/Devices/simulator" 1 "${GENERATED_DIR}" "${LANGUAGE_SETUP_DIR}/languages"
     BYPRODUCTS "${GENERATED_DIR}/generated_fonts.c" "${GENERATED_DIR}/generated_fonts.h"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
-add_custom_target(TestsGeneratedCatalogs
-    COMMAND python "${CMAKE_SOURCE_DIR}/Buildscripts/l10n/generate-catalogs.py"
-        "${CMAKE_SOURCE_DIR}/Translations" "${GENERATED_DIR}"
-    BYPRODUCTS "${GENERATED_DIR}/generated_catalogs.c" "${GENERATED_DIR}/generated_catalogs.h"
+add_custom_target(TestsGeneratedBuildInfo
+    COMMAND python "${CMAKE_SOURCE_DIR}/Buildscripts/generate-build-info.py"
+        "${CMAKE_SOURCE_DIR}" "${GENERATED_DIR}" "${GENERATED_DIR}/build_info.json" "${TACTILITY_VERSION}"
+    BYPRODUCTS "${GENERATED_DIR}/build_info.c" "${GENERATED_DIR}/build_info.json"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
 set_source_files_properties("${GENERATED_DIR}/generated_assets.c" PROPERTIES GENERATED TRUE)
-set_source_files_properties("${GENERATED_DIR}/generated_catalogs.c" PROPERTIES GENERATED TRUE)
+set_source_files_properties("${GENERATED_DIR}/build_info.c" PROPERTIES GENERATED TRUE)
 set_source_files_properties("${GENERATED_DIR}/generated_fonts.c" PROPERTIES GENERATED TRUE)
 
-add_executable(TactilityTests EXCLUDE_FROM_ALL ${TEST_SOURCES} ${TACTILITY_SOURCES} "${GENERATED_DIR}/generated_assets.c" "${GENERATED_DIR}/generated_fonts.c" "${GENERATED_DIR}/generated_catalogs.c")
-add_dependencies(TactilityTests TestsGeneratedAssets TestsGeneratedFonts TestsGeneratedCatalogs)
+add_executable(TactilityTests EXCLUDE_FROM_ALL ${TEST_SOURCES} ${TACTILITY_SOURCES} "${GENERATED_DIR}/generated_assets.c" "${GENERATED_DIR}/generated_fonts.c" "${GENERATED_DIR}/build_info.c")
+add_dependencies(TestsGeneratedAssets TestsGeneratedLanguageSetup)
+add_dependencies(TestsGeneratedFonts TestsGeneratedLanguageSetup)
+add_dependencies(TactilityTests TestsGeneratedAssets TestsGeneratedFonts TestsGeneratedBuildInfo)
 target_include_directories(TactilityTests PRIVATE "${GENERATED_DIR}")
 
 target_include_directories(TactilityTests PRIVATE ${DOCTESTINC})
@@ -72,7 +79,6 @@ target_link_libraries(TactilityTests PRIVATE
     coreutils-module
     audio-decoder-module
     c-symbols-module
-    cjson-module
     cpp-symbols-module
     crypt-module
     development-module
@@ -80,8 +86,10 @@ target_link_libraries(TactilityTests PRIVATE
     gps-module
     graphics-module
     http-module
+    json-stream-module
     localisation-module
     location-module
+    miniz-module
     mbedtls-module
     mesh-module
     notification-module
@@ -89,14 +97,13 @@ target_link_libraries(TactilityTests PRIVATE
     mesh-meshtastic-module
     posix-symbols-module
     pthread-module
-    gps-generic-module
-    gps-meshtastic-module
+    gps-uart-module
     service-module
+    sound-module
     bluetooth-module
     wifi-module
     lv_screenshot
     minitar
     lvgl
-    cJSON
     SDL2::SDL2-static SDL2-static
 )

@@ -1,10 +1,10 @@
 /dts-v1/;
 
+/include/ "dts/esp32s3.dtsi"
+
 #include <tactility/bindings/battery_sense.h>
 #include <tactility/bindings/root.h>
 #include <tactility/bindings/esp32_adc_oneshot.h>
-#include <tactility/bindings/esp32_ble.h>
-#include <tactility/bindings/esp32_gpio.h>
 #include <tactility/bindings/esp32_usbhost.h>
 #include <tactility/bindings/esp32_grove.h>
 #include <tactility/bindings/esp32_i2c_master.h>
@@ -12,7 +12,6 @@
 #include <tactility/bindings/pulse_count_backlight.h>
 #include <tactility/bindings/esp32_sdspi.h>
 #include <tactility/bindings/esp32_spi.h>
-#include <tactility/bindings/esp32_wifi_pinned.h>
 #include <tactility/bindings/esp32_uart.h>
 #include <tactility/bindings/esp32_usbdevice.h>
 
@@ -23,7 +22,7 @@
 #include <bindings/gpio_trackball.h>
 #include <bindings/sx1262.h>
 
-#include <gps_generic/bindings.h>
+#include <gps_uart/bindings.h>
 
 #include <lilygo/bindings/tdeck_keyboard.h>
 #include <lilygo/bindings/tdeck_keyboard_backlight.h>
@@ -45,19 +44,6 @@
 		io-channel = <&adc0 0>;
 		reference-voltage-mv = <3300>;
 		multiplier = <2110>;
-	};
-
-	wifi0 {
-		compatible = "espressif,esp32-wifi-pinned";
-	};
-
-	ble0 {
-		compatible = "espressif,esp32-ble";
-	};
-
-	gpio0 {
-		compatible = "espressif,esp32-gpio";
-		gpio-count = <49>;
 	};
 
 	trackball {
@@ -163,6 +149,7 @@
 			swap-xy;
 			mirror-x;
 			invert-color;
+			// Curve 0 causes image retention and a washed-out look on this panel. Curve 2 does not. See Documentation/adr/0001.
 			gamma-curve = <2>;
 			pixel-clock-hz = <62500000>;
 			pin-dc = <&gpio0 11 GPIO_FLAG_NONE>;

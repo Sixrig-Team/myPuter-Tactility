@@ -1,9 +1,8 @@
 /dts-v1/;
 
+/include/ "dts/esp32s3.dtsi"
+
 #include <tactility/bindings/root.h>
-#include <tactility/bindings/esp32_ble.h>
-#include <tactility/bindings/esp32_wifi_pinned.h>
-#include <tactility/bindings/esp32_gpio.h>
 #include <tactility/bindings/esp32_usbhost.h>
 #include <tactility/bindings/esp32_i2c_master.h>
 #include <tactility/bindings/esp32_i2s.h>
@@ -12,6 +11,7 @@
 #include <tactility/bindings/esp32_pwm_ledc.h>
 #include <tactility/bindings/esp32_uart.h>
 #include <tactility/bindings/esp32_usbdevice.h>
+#include <tactility/bindings/gpio_antenna_switch.h>
 #include <tactility/bindings/pwm_backlight.h>
 #include <tactility/bindings/gpio_hog.h>
 #include <bindings/sx1262.h>
@@ -23,7 +23,7 @@
 #include <bindings/bq27220.h>
 #include <bindings/drv2605.h>
 #include <bindings/es8311.h>
-#include <gps_generic/bindings.h>
+#include <gps_uart/bindings.h>
 #include <tactility/bindings/esp32_flash_fatfs.h>
 
 // Reference: https://github.com/Xinyuan-LilyGO/T-Deck-MAX
@@ -31,19 +31,6 @@
 / {
 	compatible = "root";
 	model = "LilyGO T-Deck Max";
-
-	wifi0 {
-		compatible = "espressif,esp32-wifi-pinned";
-	};
-
-	ble0 {
-		compatible = "espressif,esp32-ble";
-	};
-
-	gpio0 {
-		compatible = "espressif,esp32-gpio";
-		gpio-count = <49>;
-	};
 
 	i2s0 {
 		compatible = "espressif,esp32-i2s";
@@ -160,6 +147,12 @@
 		};
 	};
 
+	rf_switch: rf-switch {
+		compatible = "tactility,gpio-antenna-switch";
+		gpios = <&xl9555 4 GPIO_FLAG_NONE>;
+		default-antenna = <1>; // Internal is high, external is low.
+	};
+
 	// Keyboard backlight (LED_PWM), GPIO42. The keypress-triggered flash/decay effect
 	// from the pre-migration driver isn't reproduced here - kernel drivers don't have a
 	// home for that kind of UI policy (same reasoning as the touch driver's dropped bezel
@@ -225,8 +218,7 @@
 		// SX1262 LoRa transceiver, wired per the vendor docs/pinmap.md and
 		// examples/LoRa_sx1262: CS/RST/DIO1/BUSY = GPIO 3/4/5/6, TCXO 2.4 V,
 		// DIO2 drives the antenna TX/RX switch. Module power (LORA_EN, P01)
-		// and antenna select (LORA_SEL, P04: high = internal antenna) are
-		// gated by the XL9555 IO expander.
+		// and antenna select (LORA_SEL, P04) are gated by the XL9555 IO expander.
 		radio@2 {
 			compatible = "semtech,sx1262";
 			reg = <2>;
@@ -234,7 +226,7 @@
 			pin-dio1 = <&gpio0 5 GPIO_FLAG_NONE>;
 			pin-busy = <&gpio0 6 GPIO_FLAG_NONE>;
 			pin-enable = <&xl9555 1 GPIO_FLAG_NONE>;
-			pin-antenna-select = <&xl9555 4 GPIO_FLAG_NONE>;
+			antenna-switch = <&rf_switch>;
 			tcxo-millivolts = <2400>;
 			dio2-as-rf-switch;
 		};

@@ -24,6 +24,12 @@ bool app_package_manifest_is_valid_device_id_list(const std::string& value);
 /** Validates a binary filename stem (AppManifestBinding::binary): alphanumeric plus '.', '_', '-'. */
 bool app_package_manifest_is_valid_binary_name(const std::string& value);
 
+/** Validates a file extension without the dot: alphanumeric, up to APP_FILE_EXTENSION_LENGTH characters. */
+bool app_package_manifest_is_valid_extension(const std::string& value);
+
+/** Validates a comma-separated list of file extensions (see app_package_manifest_is_valid_extension()). */
+bool app_package_manifest_is_valid_extension_list(const std::string& value);
+
 /** Copies @a value into @a dest (a fixed-size buffer of @a dest_size bytes, including the NULL
  * terminator) if it fits.
  * @retval false @a value doesn't fit in @a dest_size bytes - @a dest is left untouched */
@@ -51,6 +57,12 @@ error_t package_manifest_parse_v3(const std::map<std::string, std::string>& prop
 error_t package_manifest_parse_module_binaries_v3(const std::map<std::string, std::string>& properties, std::vector<std::string>& out_binaries);
 
 bool app_package_manifest_validate_string(const std::string& value, bool (*is_valid_char)(char));
+
+/** Finds the translated name of an app in a manifest map, see app_package_manifest_get_localised_name().
+ * @retval ERROR_NONE on success
+ * @retval ERROR_NOT_FOUND it isn't a V3 manifest, it has no app @a app_id, or the name has no translation for the locale
+ * @retval ERROR_INVALID_ARGUMENT the translation is invalid */
+error_t package_manifest_find_localised_name(const std::map<std::string, std::string>& properties, const std::string& app_id, const std::string& locale, std::string& out_name);
 
 /** Convenience wrapper around app_package_manifest_parse(): parses @a path once to learn
  * PackageManifest::app_manifest_count, then resizes @a out_bindings to fit exactly and parses

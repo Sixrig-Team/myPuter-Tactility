@@ -3,7 +3,6 @@
 #include <Tactility/app/TileGrid.h>
 #include <Tactility/app/dialog/Dialog.h>
 #include <Tactility/app/apphub/AppHubIcon.h>
-#include <Tactility/app/apphub/AppHubOnline.h>
 #include <Tactility/app/apphubdetails/AppHubDetailsApp.h>
 
 #include <app/event.h>
@@ -31,7 +30,6 @@
 
 #include <atomic>
 #include <cstring>
-#include <format>
 #include <string>
 #include <vector>
 
@@ -113,11 +111,6 @@ AppHubApp readApp(Context* ctx) {
     if (app_hub_get_app(ctx->appId.c_str(), &app) != ERROR_NONE) {
         strncpy(app.id, ctx->appId.c_str(), sizeof(app.id) - 1);
         strncpy(app.name, ctx->appId.c_str(), sizeof(app.name) - 1);
-    }
-    if (!apphub::isOnlineEnabled()) {
-        // Without the catalog there are no details to download, and no installs or updates
-        app.in_catalog = false;
-        app.update_available = false;
     }
     return app;
 }
@@ -294,7 +287,14 @@ void onOperationEvent(Context* ctx, const AppHubEvent& event) {
     const bool finished = event.type == APP_HUB_EVENT_INSTALLED || event.type == APP_HUB_EVENT_REMOVED;
     if (finished && ctx->appId == event.app_id && event.result != ERROR_NONE) {
         LOG_E(TAG, "Operation failed: %s", error_to_string(event.result));
-        const char* message = (event.type == APP_HUB_EVENT_REMOVED) ? tr("Failed to uninstall app") : tr("Failed to install app");
+        const char* message;
+        if (event.type == APP_HUB_EVENT_REMOVED) {
+            message = tr("Failed to uninstall app");
+        } else if (event.result == ERROR_NOT_SUPPORTED) {
+            message = tr("Not compatible with this device");
+        } else {
+            message = tr("Failed to install app");
+        }
         dialog::alert(ctx->appInstanceId, tr("Error"), message);
     }
     refreshViews(ctx);
@@ -343,8 +343,15 @@ void updateViews(Context* ctx) {
     lv_obj_set_style_text_color(ctx->statusLabel, updateAvailable ? lv_color_make(0xff, 0xff, 0x00) : lv_theme_get_color_secondary(ctx->statusLabel), LV_STATE_DEFAULT);
 
     // The actions are the header's widgets after the texts, so they're in the header's grid navigation group
+    bool actionHadKeyFocus = false;
     while (lv_obj_get_index(lv_obj_get_child(ctx->header, -1)) > lv_obj_get_index(ctx->texts)) {
-        lv_obj_delete(lv_obj_get_child(ctx->header, -1));
+        auto* action = lv_obj_get_child(ctx->header, -1);
+        actionHadKeyFocus |= lv_obj_has_state(action, LV_STATE_FOCUS_KEY);
+        lv_obj_delete(action);
+    }
+    // The pressed action is replaced, so the keys continue from the close button
+    if (actionHadKeyFocus) {
+        lv_gridnav_set_focused(ctx->header, lv_obj_get_child(ctx->header, 0), LV_ANIM_OFF);
     }
     // This app's install or removal continues after the window closes, so it can already be queued or running when the window opens.
     if (app.operation_pending) {
@@ -404,6 +411,7 @@ void createWidgets(lv_obj_t* parent, void* userData) {
 
     // Focusable widgets are direct children of the header, so the close button and the actions are one grid navigation group
     lvgl_grid_navigation_add(ctx->header);
+    lvgl_grid_navigation_focus_without_touch(ctx->header, closeButton);
 
     // A focus container is focusable, so the keys can scroll the description, and it shows a focus ring
     auto* wrapper = lvgl_focus_container_create(parent);

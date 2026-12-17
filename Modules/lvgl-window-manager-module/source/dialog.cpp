@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <lvgl_window_manager/dialog.h>
 #include <lvgl_window_manager/window_manager.h>
+#include "system_bars_internal.h"
 #include "window_manager_internal.h"
 
 #include <lvgl/devices/indev.h>
@@ -12,6 +13,7 @@
 #include <lvgl/widgets/card.h>
 #include <lvgl/widgets/icon_button.h>
 #include <lvgl/widgets/list.h>
+#include <lvgl/widgets/spinner.h>
 
 #include <tactility/Memory.hpp>
 #include <tactility/std/string.hpp>
@@ -26,6 +28,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include <new>
 #include <string>
 #include <vector>
@@ -39,8 +42,13 @@ constexpr size_t DIALOG_TASK_STACK_SIZE = 6144;
 /** The narrowest landscape display that gets a narrower dialog, in pixels */
 constexpr int32_t WIDE_DISPLAY_MIN_WIDTH = 600;
 constexpr TickType_t WAIT_FOR_APP_TIMEOUT_MS = 3000;
+/** Content dialogs fill displays that are lower than this, in pixels */
+constexpr int32_t COMPACT_DISPLAY_HEIGHT = 400;
 
-enum class DialogKind { Alert, Input, Selection };
+enum class DialogKind { Alert, Input, Selection, Content, Progress };
+
+/** The result of a progress dialog that the app closed */
+constexpr int32_t PROGRESS_CLOSED_BY_APP = 1;
 
 struct Dialog {
     DialogKind kind = DialogKind::Alert;
@@ -54,7 +62,25 @@ struct Dialog {
     WindowAlertDialogResultFn onAlertResult = nullptr;
     WindowInputDialogResultFn onInputResult = nullptr;
     WindowSelectionDialogResultFn onSelectionResult = nullptr;
+    WindowProgressDialogCancelFn onProgressCancel = nullptr;
     void* userData = nullptr;
+
+    // Only for DialogKind::Progress, guarded by the LVGL lock
+    WindowProgressDialogId progressId = 0;
+    /** The progress in percent, negative without a progress bar */
+    int32_t progress = -1;
+    lv_obj_t* titleLabel = nullptr;
+    lv_obj_t* progressBar = nullptr;
+
+    // Only for DialogKind::Content
+    DialogContentPtr content;
+    /** Set when the content has work for the dialog task */
+    std::atomic<bool> workPending { false };
+    /** The hidden backdrop of a closed content dialog, which the dialog task deletes. Guarded by the LVGL lock. */
+    lv_obj_t* retired = nullptr;
+    /** What the page bar did before the dialog, and whether content was built. Guarded by the LVGL lock. */
+    SystemBarsPageState pageState {};
+    bool contentBuilt = false;
 
     Thread* thread = nullptr;
     /** Given by the close path, so the task can continue */
@@ -89,6 +115,7 @@ struct DialogManager {
     tt::std::vector<AppInstanceId> canceledApps;
     /** Active window removals, including removals temporarily waiting without lifecycle_mutex */
     tt::std::vector<AppInstanceId> removingApps;
+    WindowProgressDialogId nextProgressId = 1;
 
     DialogManager() { mutex_construct(&mutex); }
 };
@@ -129,6 +156,10 @@ void cancel_backdrop_deletion(lv_event_t* event) {
     lv_async_call_cancel(delete_backdrop, lv_event_get_current_target_obj(event));
 }
 
+void on_retired_deleted(lv_event_t* event) {
+    static_cast<Dialog*>(lv_event_get_user_data(event))->retired = nullptr;
+}
+
 // Call with the LVGL lock held
 void close_dialog_locked(Dialog* dialog, int32_t result, bool confirmed) {
     if (dialog->closed) {
@@ -139,6 +170,13 @@ void close_dialog_locked(Dialog* dialog, int32_t result, bool confirmed) {
     dialog->confirmed = confirmed;
     if (confirmed && dialog->textarea != nullptr) {
         dialog->text = lv_textarea_get_text(dialog->textarea);
+    }
+
+    if (dialog->contentBuilt) {
+        dialog->contentBuilt = false;
+        dialog->content->detach();
+        // Does nothing when the window of the app was deleted since, as what it set is gone then
+        system_bars_page_state_restore(&dialog->pageState);
     }
 
     if (dialog->group != nullptr) {
@@ -159,11 +197,19 @@ void close_dialog_locked(Dialog* dialog, int32_t result, bool confirmed) {
         lv_obj_remove_event_cb_with_user_data(dialog->backdrop, on_backdrop_clicked, dialog);
         // Deleted asynchronously, as this may run inside an event of one of its widgets
         lv_obj_set_hidden(dialog->backdrop, true);
-        lv_obj_add_event_cb(dialog->backdrop, cancel_backdrop_deletion, LV_EVENT_DELETE, nullptr);
-        lv_async_call(delete_backdrop, dialog->backdrop);
+        if (dialog->kind == DialogKind::Content) {
+            // The widgets refer to the content, so the dialog task deletes them before it frees the content
+            dialog->retired = dialog->backdrop;
+            lv_obj_add_event_cb(dialog->backdrop, on_retired_deleted, LV_EVENT_DELETE, dialog);
+        } else {
+            lv_obj_add_event_cb(dialog->backdrop, cancel_backdrop_deletion, LV_EVENT_DELETE, nullptr);
+            lv_async_call(delete_backdrop, dialog->backdrop);
+        }
         dialog->backdrop = nullptr;
     }
     dialog->textarea = nullptr;
+    dialog->titleLabel = nullptr;
+    dialog->progressBar = nullptr;
 
     if (manager().shown == dialog) {
         manager().shown = nullptr;
@@ -173,14 +219,23 @@ void close_dialog_locked(Dialog* dialog, int32_t result, bool confirmed) {
 }
 
 void on_backdrop_clicked(lv_event_t* event) {
-    if (lv_event_get_target_obj(event) == lv_event_get_current_target_obj(event)) {
-        close_dialog_locked(static_cast<Dialog*>(lv_event_get_user_data(event)), WINDOW_DIALOG_DISMISSED, false);
+    auto* dialog = static_cast<Dialog*>(lv_event_get_user_data(event));
+    // The work of a progress dialog goes on, so only the app or its cancel button close it
+    if (dialog->kind != DialogKind::Progress && lv_event_get_target_obj(event) == lv_event_get_current_target_obj(event)) {
+        close_dialog_locked(dialog, WINDOW_DIALOG_DISMISSED, false);
     }
 }
 
 void on_key(lv_event_t* event) {
-    if (lv_event_get_key(event) == LV_KEY_ESC) {
-        close_dialog_locked(static_cast<Dialog*>(lv_event_get_user_data(event)), WINDOW_DIALOG_DISMISSED, false);
+    if (lv_event_get_key(event) != LV_KEY_ESC) {
+        return;
+    }
+    auto* dialog = static_cast<Dialog*>(lv_event_get_user_data(event));
+    if (dialog->kind != DialogKind::Progress) {
+        close_dialog_locked(dialog, WINDOW_DIALOG_DISMISSED, false);
+    } else if (!dialog->buttonLabels.empty()) {
+        // Acts as the cancel button
+        close_dialog_locked(dialog, 0, false);
     }
 }
 
@@ -257,6 +312,63 @@ lv_obj_t* create_button(Dialog* dialog, lv_obj_t* parent, const std::string& tex
     return button;
 }
 
+/** Runs with the LVGL lock held */
+void update_progress_locked(Dialog* dialog) {
+    if (dialog->progressBar == nullptr) {
+        return;
+    }
+    lv_obj_set_hidden(dialog->progressBar, dialog->progress < 0);
+    if (dialog->progress >= 0) {
+        lv_bar_set_value(dialog->progressBar, std::min<int32_t>(dialog->progress, 100), LV_ANIM_OFF);
+    }
+}
+
+/**
+ * The title, the progress bar with the spinner at its right, and the cancel button below them
+ * @warning Caller must hold the LVGL lock
+ */
+void build_progress_locked(Dialog* dialog, lv_obj_t* card, lv_group_t* group) {
+    lv_obj_t* title = lv_label_create(card);
+    dialog->titleLabel = title;
+    lv_obj_set_width(title, LV_PCT(100));
+    lv_obj_set_style_text_font(title, lvgl_get_text_font(FONT_SIZE_LARGE), LV_STATE_DEFAULT);
+    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, LV_STATE_DEFAULT);
+    lv_label_set_long_mode(title, LV_LABEL_LONG_MODE_WRAP);
+    lv_label_set_text(title, dialog->title.c_str());
+
+    lv_obj_t* row = lv_obj_create(card);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, LV_DPX(8), LV_STATE_DEFAULT);
+    lv_obj_set_scrollable(row, false);
+    lv_obj_t* bar = lv_bar_create(row);
+    dialog->progressBar = bar;
+    lv_obj_set_flex_grow(bar, 1);
+    lv_bar_set_range(bar, 0, 100);
+    lvgl_spinner_create(row);
+    update_progress_locked(dialog);
+
+    if (dialog->buttonLabels.empty()) {
+        return;
+    }
+    lv_obj_t* buttons = lv_obj_create(card);
+    lv_obj_remove_style_all(buttons);
+    lv_obj_set_size(buttons, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(buttons, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(buttons, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_scrollable(buttons, false);
+    lv_obj_t* cancel_button = create_button(dialog, buttons, dialog->buttonLabels[0], 0);
+    lvgl_grid_navigation_add(buttons);
+    lv_obj_add_event_cb(buttons, on_key, LV_EVENT_KEY, dialog);
+    lv_group_focus_obj(buttons);
+    lv_gridnav_set_focused(buttons, cancel_button, LV_ANIM_OFF);
+    if (lvgl_indev_exists(LV_INDEV_TYPE_POINTER)) {
+        lvgl_focus_hide_key_selection(group);
+    }
+}
+
 /**
  * Builds the backdrop and the card over the widget of the app, and makes the dialog's own group the active one.
  * @return false when the app has no topmost window
@@ -301,6 +413,33 @@ bool build_dialog_locked(Dialog* dialog) {
     lv_obj_add_event_cb(backdrop, on_backdrop_clicked, LV_EVENT_CLICKED, dialog);
     lv_obj_add_event_cb(backdrop, on_backdrop_deleted, LV_EVENT_DELETE, dialog);
 
+    if (dialog->kind == DialogKind::Content) {
+        // The content fills the card. Small displays can't spare a margin.
+        const bool compact = display_height < COMPACT_DISPLAY_HEIGHT;
+        // A plain object instead of a card: it has the background of the app's windows and of toolbars, and the content has its own
+        lv_obj_t* content_card = lv_obj_create(backdrop);
+        lv_obj_set_size(content_card, lv_pct(compact ? 100 : (wide ? 80 : 95)), lv_pct(compact ? 100 : 90));
+        lv_obj_center(content_card);
+        lv_obj_set_flex_flow(content_card, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_all(content_card, 0, LV_STATE_DEFAULT);
+        lv_obj_set_style_pad_row(content_card, 0, LV_STATE_DEFAULT);
+        if (compact) {
+            lv_obj_set_style_radius(content_card, 0, LV_STATE_DEFAULT);
+        }
+        lv_obj_set_scrollable(content_card, false);
+        system_bars_page_state_take(&dialog->pageState);
+        dialog->contentBuilt = true;
+        dialog->content->build(dialog, content_card, group);
+        const uint32_t content_count = lv_group_get_obj_count(group);
+        for (uint32_t i = 0; i < content_count; i++) {
+            lv_obj_add_event_cb(lv_group_get_obj_by_index(group, static_cast<int32_t>(i)), on_key, LV_EVENT_KEY, dialog);
+        }
+        if (lvgl_indev_exists(LV_INDEV_TYPE_POINTER)) {
+            lvgl_focus_hide_key_selection(group);
+        }
+        return true;
+    }
+
     lv_obj_t* card = lvgl_card_create(backdrop);
     lv_obj_set_width(card, lv_pct(wide ? 60 : 90));
     lv_obj_set_height(card, LV_SIZE_CONTENT);
@@ -310,6 +449,11 @@ bool build_dialog_locked(Dialog* dialog) {
     lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(card, LV_DPX(8), LV_STATE_DEFAULT);
     lv_obj_set_scrollable(card, false);
+
+    if (dialog->kind == DialogKind::Progress) {
+        build_progress_locked(dialog, card, group);
+        return true;
+    }
 
     // The selection dialog has a close button, as devices without a touchscreen have no other way to dismiss it than the Escape key.
     // The alert and input dialogs have buttons that close them.
@@ -355,7 +499,6 @@ bool build_dialog_locked(Dialog* dialog) {
         lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, LV_STATE_DEFAULT);
         lv_obj_set_style_border_width(list, 0, LV_STATE_DEFAULT);
         lv_obj_set_style_pad_all(list, 0, LV_STATE_DEFAULT);
-        lv_obj_set_style_clip_corner(card, true, LV_STATE_DEFAULT);
         lv_obj_t* first_item = nullptr;
         for (size_t i = 0; i < dialog->buttonLabels.size(); i++) {
             lv_obj_t* item = lvgl_list_add_button(list, nullptr, dialog->buttonLabels[i].c_str());
@@ -497,7 +640,8 @@ void reap_finished_threads() {
     std::vector<Thread*> to_free;
     mutex_lock(&m.mutex);
     for (auto it = m.finishedThreads.begin(); it != m.finishedThreads.end();) {
-        if (thread_get_state(*it) == THREAD_STATE_STOPPED) {
+        // The state is stopped before the task is done with the thread: it can only be freed once its task handle is cleared
+        if (thread_get_task_handle(*it) == nullptr) {
             to_free.push_back(*it);
             it = m.finishedThreads.erase(it);
         } else {
@@ -536,7 +680,26 @@ int32_t dialog_main(void* context) {
     }
     lvgl_unlock();
 
-    xSemaphoreTake(dialog->closedSignal, portMAX_DELAY);
+    // The signal is given when the dialog closes, and when the content has work
+    bool closed = false;
+    while (!closed) {
+        xSemaphoreTake(dialog->closedSignal, portMAX_DELAY);
+        if (dialog->workPending.exchange(false)) {
+            dialog->content->work();
+        }
+        lvgl_lock();
+        closed = dialog->closed;
+        lvgl_unlock();
+    }
+
+    if (dialog->content != nullptr) {
+        lvgl_lock();
+        if (dialog->retired != nullptr) {
+            lv_obj_delete(dialog->retired);
+        }
+        lvgl_unlock();
+        dialog->content->release();
+    }
 
     if (!dialog->canceled.load()) {
         if (dialog->kind == DialogKind::Alert) {
@@ -547,6 +710,13 @@ int32_t dialog_main(void* context) {
             if (dialog->onSelectionResult != nullptr) {
                 dialog->onSelectionResult(dialog->result, dialog->userData);
             }
+        } else if (dialog->kind == DialogKind::Progress) {
+            // Only the cancel button and the Escape key give 0
+            if (dialog->result == 0 && dialog->onProgressCancel != nullptr) {
+                dialog->onProgressCancel(dialog->progressId, dialog->userData);
+            }
+        } else if (dialog->kind == DialogKind::Content) {
+            dialog->content->deliver(dialog->confirmed);
         } else if (dialog->onInputResult != nullptr) {
             dialog->onInputResult(dialog->confirmed, dialog->confirmed ? dialog->text.c_str() : "", dialog->userData);
         }
@@ -559,7 +729,7 @@ int32_t dialog_main(void* context) {
     m.finishedThreads.push_back(thread);
     mutex_unlock(&m.mutex);
     vSemaphoreDelete(dialog->closedSignal);
-    delete dialog;
+    tt::deleteObject(dialog);
     return 0;
 }
 
@@ -574,7 +744,7 @@ error_t start_dialog(Dialog* dialog) {
 
     dialog->closedSignal = xSemaphoreCreateBinary();
     if (dialog->closedSignal == nullptr) {
-        delete dialog;
+        tt::deleteObject(dialog);
         return ERROR_OUT_OF_MEMORY;
     }
 
@@ -596,7 +766,7 @@ error_t start_dialog(Dialog* dialog) {
     lvgl_unlock();
     if (!has_window || overlay_shown || busy || canceled) {
         vSemaphoreDelete(dialog->closedSignal);
-        delete dialog;
+        tt::deleteObject(dialog);
         return has_window && !canceled ? ERROR_RESOURCE_BUSY : ERROR_INVALID_STATE;
     }
 
@@ -615,7 +785,7 @@ error_t start_dialog(Dialog* dialog) {
     if (dialog->thread == nullptr) {
         rollback_admission();
         vSemaphoreDelete(dialog->closedSignal);
-        delete dialog;
+        tt::deleteObject(dialog);
         return ERROR_OUT_OF_MEMORY;
     }
 
@@ -623,16 +793,46 @@ error_t start_dialog(Dialog* dialog) {
         rollback_admission();
         vSemaphoreDelete(dialog->closedSignal);
         thread_free(dialog->thread);
-        delete dialog;
+        tt::deleteObject(dialog);
         LOG_E(TAG, "Failed to start the dialog task");
         return ERROR_OUT_OF_MEMORY;
     }
     return ERROR_NONE;
 }
 
+/**
+ * @return the progress dialog with the id when it's shown or about to be
+ * @warning Caller must hold the LVGL lock
+ */
+Dialog* find_progress_dialog_locked(WindowProgressDialogId id) {
+    Dialog* shown = manager().shown;
+    return shown != nullptr && shown->kind == DialogKind::Progress && shown->progressId == id && id != 0 ? shown : nullptr;
+}
+
 } // namespace
 
 // region Internal
+
+error_t dialog_start_content(AppInstanceId app_instance_id, DialogContentPtr content) {
+    auto* dialog = tt::newObject<Dialog>();
+    if (dialog == nullptr) {
+        return ERROR_OUT_OF_MEMORY;
+    }
+    dialog->kind = DialogKind::Content;
+    dialog->appInstanceId = app_instance_id;
+    dialog->content = std::move(content);
+    return start_dialog(dialog);
+}
+
+void dialog_content_post_work(void* handle) {
+    auto* dialog = static_cast<Dialog*>(handle);
+    dialog->workPending.store(true);
+    xSemaphoreGive(dialog->closedSignal);
+}
+
+void dialog_content_close_locked(void* handle, bool confirmed) {
+    close_dialog_locked(static_cast<Dialog*>(handle), confirmed ? 0 : WINDOW_DIALOG_DISMISSED, confirmed);
+}
 
 void dialog_allow_for_app(AppInstanceId app_instance_id) {
     auto& m = manager();
@@ -728,7 +928,7 @@ error_t window_manager_alert_dialog(
     if (app_instance_id == 0 || title == nullptr || message == nullptr || button_labels == nullptr || button_count == 0) {
         return ERROR_INVALID_ARGUMENT;
     }
-    auto* dialog = new(std::nothrow) Dialog();
+    auto* dialog = tt::newObject<Dialog>();
     if (dialog == nullptr) {
         return ERROR_OUT_OF_MEMORY;
     }
@@ -738,7 +938,7 @@ error_t window_manager_alert_dialog(
     dialog->message = message;
     for (uint32_t i = 0; i < button_count; i++) {
         if (button_labels[i] == nullptr) {
-            delete dialog;
+            tt::deleteObject(dialog);
             return ERROR_INVALID_ARGUMENT;
         }
         dialog->buttonLabels.emplace_back(button_labels[i]);
@@ -761,7 +961,7 @@ error_t window_manager_input_dialog(
     if (app_instance_id == 0 || title == nullptr || message == nullptr || ok_label == nullptr || cancel_label == nullptr) {
         return ERROR_INVALID_ARGUMENT;
     }
-    auto* dialog = new(std::nothrow) Dialog();
+    auto* dialog = tt::newObject<Dialog>();
     if (dialog == nullptr) {
         return ERROR_OUT_OF_MEMORY;
     }
@@ -799,7 +999,7 @@ error_t window_manager_selection_dialog_with_icons(
     if (app_instance_id == 0 || title == nullptr || items == nullptr || item_count == 0) {
         return ERROR_INVALID_ARGUMENT;
     }
-    auto* dialog = new(std::nothrow) Dialog();
+    auto* dialog = tt::newObject<Dialog>();
     if (dialog == nullptr) {
         return ERROR_OUT_OF_MEMORY;
     }
@@ -808,7 +1008,7 @@ error_t window_manager_selection_dialog_with_icons(
     dialog->title = title;
     for (uint32_t i = 0; i < item_count; i++) {
         if (items[i] == nullptr) {
-            delete dialog;
+            tt::deleteObject(dialog);
             return ERROR_INVALID_ARGUMENT;
         }
         dialog->buttonLabels.emplace_back(items[i]);
@@ -819,6 +1019,73 @@ error_t window_manager_selection_dialog_with_icons(
     dialog->onSelectionResult = on_result;
     dialog->userData = user_data;
     return start_dialog(dialog);
+}
+
+error_t window_manager_progress_dialog(
+    AppInstanceId app_instance_id,
+    const char* title,
+    const char* cancel_label,
+    WindowProgressDialogCancelFn on_cancel,
+    void* user_data,
+    WindowProgressDialogId* out_id
+) {
+    if (app_instance_id == 0 || title == nullptr || out_id == nullptr) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    auto* dialog = tt::newObject<Dialog>();
+    if (dialog == nullptr) {
+        return ERROR_OUT_OF_MEMORY;
+    }
+    dialog->kind = DialogKind::Progress;
+    dialog->appInstanceId = app_instance_id;
+    dialog->title = title;
+    if (cancel_label != nullptr) {
+        dialog->buttonLabels.emplace_back(cancel_label);
+    }
+    dialog->onProgressCancel = on_cancel;
+    dialog->userData = user_data;
+    auto& m = manager();
+    mutex_lock(&m.mutex);
+    dialog->progressId = m.nextProgressId++;
+    if (m.nextProgressId == 0) {
+        m.nextProgressId = 1;
+    }
+    mutex_unlock(&m.mutex);
+    const WindowProgressDialogId id = dialog->progressId;
+    // The dialog is freed on failure, and can be gone again before this returns
+    const error_t error = start_dialog(dialog);
+    if (error == ERROR_NONE) {
+        *out_id = id;
+    }
+    return error;
+}
+
+void window_manager_progress_dialog_set_progress(WindowProgressDialogId id, int32_t percent) {
+    lvgl_lock();
+    if (Dialog* dialog = find_progress_dialog_locked(id)) {
+        dialog->progress = percent;
+        update_progress_locked(dialog);
+    }
+    lvgl_unlock();
+}
+
+void window_manager_progress_dialog_set_title(WindowProgressDialogId id, const char* title) {
+    lvgl_lock();
+    if (Dialog* dialog = find_progress_dialog_locked(id); dialog != nullptr && title != nullptr) {
+        dialog->title = title;
+        if (dialog->titleLabel != nullptr) {
+            lv_label_set_text(dialog->titleLabel, title);
+        }
+    }
+    lvgl_unlock();
+}
+
+void window_manager_progress_dialog_close(WindowProgressDialogId id) {
+    lvgl_lock();
+    if (Dialog* dialog = find_progress_dialog_locked(id)) {
+        close_dialog_locked(dialog, PROGRESS_CLOSED_BY_APP, false);
+    }
+    lvgl_unlock();
 }
 
 void window_manager_dialog_dismiss(void) {

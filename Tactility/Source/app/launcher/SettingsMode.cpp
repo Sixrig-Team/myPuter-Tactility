@@ -1,4 +1,5 @@
 #include <Tactility/app/launcher/LauncherMode.h>
+#include <Tactility/i18n/AppNames.h>
 
 #include <app/manager.h>
 #include <app/manifest.h>
@@ -34,7 +35,6 @@ struct SettingsIconAsset {
 
 const SettingsIconAsset SETTINGS_ICONS[] = {
     SETTINGS_ICON("tactility.appearance", tactility_appearance),
-    SETTINGS_ICON("tactility.audiosettings", tactility_audiosettings),
     SETTINGS_ICON("tactility.btmanage", tactility_btmanage),
     SETTINGS_ICON("tactility.development", tactility_development),
     SETTINGS_ICON("tactility.display", tactility_display),
@@ -49,6 +49,7 @@ const SettingsIconAsset SETTINGS_ICONS[] = {
     SETTINGS_ICON("tactility.power", tactility_power),
     SETTINGS_ICON("tactility.simulator", tactility_simulator),
     SETTINGS_ICON("tactility.softwaresettings", tactility_softwaresettings),
+    SETTINGS_ICON("tactility.soundsettings", tactility_soundsettings),
     SETTINGS_ICON("tactility.standbysettings", tactility_standbysettings),
     SETTINGS_ICON("tactility.timedatesettings", tactility_timedatesettings),
     SETTINGS_ICON("tactility.touchcalibration", tactility_touchcalibration),
@@ -64,8 +65,6 @@ constexpr size_t SETTINGS_ICON_COUNT = sizeof(SETTINGS_ICONS) / sizeof(SETTINGS_
 struct SettingsIcons {
     Mutex mutex;
     lv_draw_buf_t* images[SETTINGS_ICON_COUNT] = {};
-    // Mono icons are painted in the theme's icon colour
-    bool recolor[SETTINGS_ICON_COUNT] = {};
     bool loaded = false;
     bool forMono = false;
     // Replaced images may still be shown by tiles, so they are freed when the grid has deleted its tiles, see releaseRetiredSettingsIcons()
@@ -90,7 +89,8 @@ const lv_image_dsc_t* settingsIcon(const char* appId, bool* recolor) {
         for (size_t i = 0; i < SETTINGS_ICON_COUNT; i++) {
             if (!strcmp(appId, SETTINGS_ICONS[i].id)) {
                 image = reinterpret_cast<const lv_image_dsc_t*>(state.images[i]);
-                *recolor = state.recolor[i];
+                // Both variants are a single colour glyph, so they are painted in the theme's icon colour
+                *recolor = true;
                 break;
             }
         }
@@ -110,13 +110,6 @@ void collectManifest(const ::AppManifest* manifest, void* context) {
 std::vector<TileGridItem> collectItems() {
     std::vector<::AppManifest> collected;
     app_manager_for_each_manifest(collectManifest, &collected);
-    std::ranges::sort(collected, [](const ::AppManifest& a, const ::AppManifest& b) {
-        const int nameOrder = strcasecmp(a.name, b.name);
-        if (nameOrder != 0) {
-            return nameOrder < 0;
-        }
-        return strcmp(a.id, b.id) < 0;
-    });
 
     std::vector<TileGridItem> items;
     for (const auto& manifest : collected) {
@@ -124,9 +117,17 @@ std::vector<TileGridItem> collectItems() {
             // The glyph is shown until the icons are loaded
             bool recolor = false;
             const lv_image_dsc_t* image = settingsIcon(manifest.id, &recolor);
-            items.push_back({ manifest.id, manifest.name, LVGL_ICON_SHARED_DEPLOYED_CODE, false, image, recolor });
+            items.push_back({ manifest.id, i18n::getAppName(manifest), LVGL_ICON_SHARED_DEPLOYED_CODE, false, image, recolor });
         }
     }
+    // Sorted by the translated names
+    std::ranges::sort(items, [](const TileGridItem& a, const TileGridItem& b) {
+        const int nameOrder = strcasecmp(a.name.c_str(), b.name.c_str());
+        if (nameOrder != 0) {
+            return nameOrder < 0;
+        }
+        return a.id < b.id;
+    });
     return items;
 }
 
@@ -142,13 +143,12 @@ void loadSettingsIcons(void*) {
 
     const auto size = getCardIconSize();
     lv_draw_buf_t* images[SETTINGS_ICON_COUNT] = {};
-    bool recolor[SETTINGS_ICON_COUNT] = {};
     for (size_t i = 0; i < SETTINGS_ICON_COUNT; i++) {
         const auto& asset = SETTINGS_ICONS[i];
         images[i] = lvgl_svg_rasterize_variants(
             reinterpret_cast<const char*>(asset.colour), asset.colourSize,
             reinterpret_cast<const char*>(asset.mono), asset.monoSize,
-            preferMono, size, &recolor[i]
+            preferMono, size, nullptr
         );
     }
 
@@ -158,7 +158,6 @@ void loadSettingsIcons(void*) {
             state.retired.push_back(state.images[i]);
         }
         state.images[i] = images[i];
-        state.recolor[i] = recolor[i];
     }
     state.loaded = true;
     state.forMono = preferMono;

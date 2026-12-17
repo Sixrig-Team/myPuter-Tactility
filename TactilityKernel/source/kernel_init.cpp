@@ -13,9 +13,11 @@ extern "C" {
 extern const ModuleSymbol KERNEL_SYMBOLS[];
 
 extern Driver root_driver;
+extern Driver battery_driver;
 extern Driver battery_sense_driver;
 extern Driver battery_sense_power_supply_driver;
 extern Driver gpio_hog_driver;
+extern Driver gpio_antenna_switch_driver;
 extern Driver pwm_backlight_driver;
 extern Driver gpio_backlight_driver;
 extern Driver pulse_count_backlight_driver;
@@ -29,9 +31,11 @@ extern Driver rgb_led_pwm_driver;
  */
 static Driver* const KERNEL_DRIVERS[] = {
     &root_driver,
+    &battery_driver,
     &battery_sense_driver,
     &battery_sense_power_supply_driver,
     &gpio_hog_driver,
+    &gpio_antenna_switch_driver,
     &pwm_backlight_driver,
     &gpio_backlight_driver,
     &pulse_count_backlight_driver,

@@ -9,6 +9,7 @@
 #include <app/private/fd_table.h>
 
 #include <tactility/Allocator.hpp>
+#include <tactility/std/string.hpp>
 
 #include <tactility/concurrent/mutex.h>
 #include <tactility/concurrent/recursive_mutex.h>
@@ -84,6 +85,16 @@ struct AppInstanceRecord {
 
     /** Terminal input flags set via tcsetattr() (app/libc.h). ICRNL is applied when reading stdin. */
     tcflag_t termios_iflag = ICRNL;
+
+    /** Terminal local flags set via tcsetattr(). With ISIG, the shell sends Ctrl+C to the app as SIGINT. */
+    tcflag_t termios_lflag = ISIG;
+
+    /**
+     * What the last child that called app_io_set_unused_input() (app/io.h) reported.
+     * Kept by the parent, because the record of a child can be gone once its result arrives.
+     */
+    AppInstanceId unused_input_child_id = 0;
+    size_t unused_input = 0;
 };
 
 /** A registered installed package - see app_manager_add_package() (app/manager.h). */
@@ -91,6 +102,12 @@ struct AppPackageRecord {
     struct PackageSummary package;
     /** The result of app_package_manifest_is_compatible() when the package was registered. */
     bool compatible;
+    /** The result of app_package_manifest_is_sdk_compatible() when the package was registered. */
+    bool sdk_compatible;
+    /** Compatible apart from target_sdk when the package was registered: its apps can be started. */
+    bool runnable;
+    /** The modules of the package failed to load, so its apps can't start until an update replaces it. */
+    bool modules_failed;
     // OptExternalAllocator: matches AppLedger::packages, not on the app start/stop hot path.
     std::vector<std::string, tt::OptExternalAllocator<std::string>> app_ids;
 };
@@ -100,11 +117,19 @@ struct AppPackageListener {
     void* context;
 };
 
+/** An app that opens files with certain extensions, see app_manager_set_file_extensions() */
+struct AppFileHandler {
+    AppId app_id;
+    /** Comma-separated, without dots, e.g. "txt,md" */
+    tt::std::string extensions;
+};
+
 struct AppLedger {
     std::unordered_map<std::string, const AppManifest*> manifests;
     std::unordered_map<std::string, AppPackageRecord, std::hash<std::string>, std::equal_to<std::string>, tt::OptExternalAllocator<std::pair<const std::string, AppPackageRecord>>> packages;
     std::unordered_map<uint32_t, AppInstanceRecord, std::hash<uint32_t>, std::equal_to<uint32_t>, tt::OptExternalAllocator<std::pair<const uint32_t, AppInstanceRecord>>> instances;
     std::vector<AppPackageListener, tt::OptExternalAllocator<AppPackageListener>> package_listeners;
+    std::vector<AppFileHandler, tt::OptExternalAllocator<AppFileHandler>> file_handlers;
     uint32_t next_instance_id = 1;
     Mutex mutex {};
     // Held while the package listeners are called (not mutex, which the listeners must not be called under),

@@ -8,6 +8,7 @@
 #include <tactility/device.h>
 #include <tactility/driver.h>
 #include <tactility/drivers/adc_controller.h>
+#include <tactility/drivers/antenna_switch.h>
 #include <tactility/drivers/audio_codec.h>
 #include <tactility/drivers/audio_stream.h>
 #include <tactility/drivers/backlight.h>
@@ -18,6 +19,7 @@
 #include <tactility/drivers/camera.h>
 #include <tactility/drivers/compass.h>
 #include <tactility/drivers/button.h>
+#include <tactility/drivers/buzzer.h>
 #include <tactility/drivers/display.h>
 #include <tactility/drivers/gpio_controller.h>
 #include <tactility/drivers/grove.h>
@@ -30,6 +32,7 @@
 #include <tactility/drivers/led_strip.h>
 #include <tactility/drivers/radio.h>
 #include <tactility/drivers/pointer.h>
+#include <tactility/drivers/power_controller.h>
 #include <tactility/drivers/power_supply.h>
 #include <tactility/drivers/pwm.h>
 #include <tactility/drivers/rgb_led.h>
@@ -53,6 +56,7 @@
 #include <tactility/drivers/usb_msc_device.h>
 #include <tactility/drivers/wifi.h>
 #include <tactility/error.h>
+#include <tactility/firmware/firmware.h>
 #include <tactility/file_ops.h>
 #include <tactility/filesystem/file.h>
 #include <tactility/filesystem/file_system.h>
@@ -65,6 +69,12 @@
 #include <tactility/preferences.h>
 #include <tactility/properties_file.h>
 #include <tactility/radio_settings.h>
+#include <tactility/safe_mode.h>
+#include <tactility/system_event.h>
+#include <tactility/power.h>
+#include <tactility/system_restart.h>
+#include <tactility/system_time.h>
+#include <tactility/utf8.h>
 #include <tactility/wifi_auto_scan.h>
 
 #ifndef ESP_PLATFORM
@@ -156,6 +166,8 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     DEFINE_MODULE_SYMBOL(audio_stream_get_enabled),
     DEFINE_MODULE_SYMBOL(audio_stream_is_supported),
     DEFINE_MODULE_SYMBOL(audio_stream_set_change_callback),
+    DEFINE_MODULE_SYMBOL(audio_stream_set_preferred_codec),
+    DEFINE_MODULE_SYMBOL(audio_stream_get_codec),
     DEFINE_MODULE_SYMBOL(AUDIO_STREAM_TYPE),
     // drivers/adc_controller
     DEFINE_MODULE_SYMBOL(adc_controller_read_raw),
@@ -252,6 +264,11 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     DEFINE_MODULE_SYMBOL(gpio_controller_deinit_descriptors),
     DEFINE_MODULE_SYMBOL(gpio_controller_get_controller_context),
     DEFINE_MODULE_SYMBOL(gpio_controller_get_level),
+    DEFINE_MODULE_SYMBOL(gpio_controller_get_flags),
+    // drivers/antenna_switch
+    DEFINE_MODULE_SYMBOL(antenna_switch_set_antenna),
+    DEFINE_MODULE_SYMBOL(antenna_switch_get_antenna),
+    DEFINE_MODULE_SYMBOL(ANTENNA_SWITCH_TYPE),
     DEFINE_MODULE_SYMBOL(GPIO_CONTROLLER_TYPE),
     // drivers/grove
     DEFINE_MODULE_SYMBOL(grove_set_mode),
@@ -300,6 +317,11 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     DEFINE_MODULE_SYMBOL(vibration_set_strength),
     DEFINE_MODULE_SYMBOL(vibration_pulse),
     DEFINE_MODULE_SYMBOL(VIBRATION_TYPE),
+    // drivers/buzzer
+    DEFINE_MODULE_SYMBOL(buzzer_play),
+    DEFINE_MODULE_SYMBOL(buzzer_stop),
+    DEFINE_MODULE_SYMBOL(buzzer_is_playing),
+    DEFINE_MODULE_SYMBOL(BUZZER_TYPE),
     // drivers/imu
     DEFINE_MODULE_SYMBOL(imu_read_accel),
     DEFINE_MODULE_SYMBOL(imu_read_gyro),
@@ -345,6 +367,12 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     DEFINE_MODULE_SYMBOL(pointer_set_mirror_y),
     DEFINE_MODULE_SYMBOL(pointer_get_mirror_y),
     DEFINE_MODULE_SYMBOL(POINTER_TYPE),
+    // drivers/power_controller
+    DEFINE_MODULE_SYMBOL(power_controller_supports),
+    DEFINE_MODULE_SYMBOL(power_controller_get_wake_sources),
+    DEFINE_MODULE_SYMBOL(power_controller_get_wake_cause),
+    DEFINE_MODULE_SYMBOL(power_controller_request),
+    DEFINE_MODULE_SYMBOL(POWER_CONTROLLER_TYPE),
     // drivers/power_supply
     DEFINE_MODULE_SYMBOL(power_supply_supports_property),
     DEFINE_MODULE_SYMBOL(power_supply_get_property),
@@ -519,6 +547,34 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     DEFINE_MODULE_SYMBOL(wifi_event_poll),
     DEFINE_MODULE_SYMBOL(wifi_get_firmware_ops),
     DEFINE_MODULE_SYMBOL(WIFI_TYPE),
+    // firmware
+    DEFINE_MODULE_SYMBOL(firmware_register),
+    DEFINE_MODULE_SYMBOL(firmware_unregister),
+    DEFINE_MODULE_SYMBOL(firmware_get),
+    DEFINE_MODULE_SYMBOL(firmware_for_each),
+    // safe_mode
+    DEFINE_MODULE_SYMBOL(safe_mode_is_active),
+    // power
+    DEFINE_MODULE_SYMBOL(power_is_supported),
+    DEFINE_MODULE_SYMBOL(power_is_supported_with_wake_time),
+    DEFINE_MODULE_SYMBOL(power_request),
+    DEFINE_MODULE_SYMBOL(power_get_wake_cause),
+    // system_restart
+    DEFINE_MODULE_SYMBOL(system_restart_set_function),
+    DEFINE_MODULE_SYMBOL(system_restart_is_supported),
+    DEFINE_MODULE_SYMBOL(system_restart),
+    // system_event
+    DEFINE_MODULE_SYMBOL(system_event_callback_add),
+    DEFINE_MODULE_SYMBOL(system_event_callback_remove),
+    DEFINE_MODULE_SYMBOL(system_event_emit),
+    DEFINE_MODULE_SYMBOL(system_event_subscribe),
+    DEFINE_MODULE_SYMBOL(system_event_unsubscribe),
+    DEFINE_MODULE_SYMBOL(system_event_poll),
+    DEFINE_MODULE_SYMBOL(system_event_get_data),
+    // system_time
+    DEFINE_MODULE_SYMBOL(system_time_set_function),
+    DEFINE_MODULE_SYMBOL(system_time_set),
+    DEFINE_MODULE_SYMBOL(system_time_is_synced),
     // network
     DEFINE_MODULE_SYMBOL(network_is_available),
     // wifi_auto_scan
@@ -535,6 +591,8 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     DEFINE_MODULE_SYMBOL(radio_transmit),
     DEFINE_MODULE_SYMBOL(radio_get_rssi),
     DEFINE_MODULE_SYMBOL(radio_is_receiving),
+    DEFINE_MODULE_SYMBOL(radio_set_antenna),
+    DEFINE_MODULE_SYMBOL(radio_get_antenna),
     DEFINE_MODULE_SYMBOL(radio_acquire),
     DEFINE_MODULE_SYMBOL(radio_release),
     DEFINE_MODULE_SYMBOL(radio_get_owner),
@@ -607,6 +665,7 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     DEFINE_MODULE_SYMBOL(USB_MIDI_DEVICE_TYPE),
     // file_ops
     DEFINE_MODULE_SYMBOL(file_ops_subscribe),
+    DEFINE_MODULE_SYMBOL(file_ops_tag),
     DEFINE_MODULE_SYMBOL(file_ops_unsubscribe),
     DEFINE_MODULE_SYMBOL(file_ops_queue),
     DEFINE_MODULE_SYMBOL(file_ops_poll),
@@ -635,6 +694,7 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     DEFINE_MODULE_SYMBOL(thread_free),
     DEFINE_MODULE_SYMBOL(thread_set_name),
     DEFINE_MODULE_SYMBOL(thread_set_stack_size),
+    DEFINE_MODULE_SYMBOL(thread_set_stack_external),
     DEFINE_MODULE_SYMBOL(thread_set_affinity),
     DEFINE_MODULE_SYMBOL(thread_set_main_function),
     DEFINE_MODULE_SYMBOL(thread_set_priority),
@@ -652,6 +712,7 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     DEFINE_MODULE_SYMBOL(timer_start),
     DEFINE_MODULE_SYMBOL(timer_stop),
     DEFINE_MODULE_SYMBOL(timer_reset_with_interval),
+    DEFINE_MODULE_SYMBOL(timer_set_interval_from_callback),
     DEFINE_MODULE_SYMBOL(timer_reset),
     DEFINE_MODULE_SYMBOL(timer_is_running),
     DEFINE_MODULE_SYMBOL(timer_get_expiry_time),
@@ -719,6 +780,7 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     DEFINE_MODULE_SYMBOL(preferences_put_int32),
     DEFINE_MODULE_SYMBOL(preferences_put_int64),
     DEFINE_MODULE_SYMBOL(preferences_put_string),
+    DEFINE_MODULE_SYMBOL(preferences_remove),
     // properties_file
     DEFINE_MODULE_SYMBOL(properties_file_open),
     DEFINE_MODULE_SYMBOL(properties_file_close),
@@ -726,11 +788,14 @@ const struct ModuleSymbol KERNEL_SYMBOLS[] = {
     DEFINE_MODULE_SYMBOL(properties_file_has),
     DEFINE_MODULE_SYMBOL(properties_file_get),
     DEFINE_MODULE_SYMBOL(properties_file_set),
+    DEFINE_MODULE_SYMBOL(properties_file_remove),
     DEFINE_MODULE_SYMBOL(properties_file_for_each),
     // radio_settings
     DEFINE_MODULE_SYMBOL(radio_settings_load_region),
     DEFINE_MODULE_SYMBOL(radio_settings_save_region),
     DEFINE_MODULE_SYMBOL(radio_settings_apply_region),
+    // utf8
+    DEFINE_MODULE_SYMBOL(utf8_next),
     // terminator
     MODULE_SYMBOL_TERMINATOR,
 };

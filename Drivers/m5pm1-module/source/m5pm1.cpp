@@ -4,6 +4,8 @@
 #include <tactility/device.h>
 #include <tactility/driver.h>
 #include <tactility/drivers/i2c_controller.h>
+#include <tactility/drivers/battery.h>
+#include <tactility/drivers/power_controller.h>
 #include <tactility/drivers/power_supply.h>
 #include <tactility/log.h>
 #include <freertos/FreeRTOS.h>
@@ -12,10 +14,6 @@
 #include <new>
 
 constexpr auto* TAG = "M5PM1";
-
-// Rough LiPo discharge curve floor, used together with the configured reference voltage
-// (the 100% point) to estimate a charge percentage from the sensed battery voltage.
-static constexpr uint16_t POWER_SUPPLY_MIN_MV = 3200;
 
 // ---------------------------------------------------------------------------
 // Register map
@@ -69,12 +67,6 @@ static constexpr TickType_t TIMEOUT = pdMS_TO_TICKS(50);
 // Power supply child device
 // ---------------------------------------------------------------------------
 
-static int estimate_capacity_from_mv(uint16_t battery_mv, uint32_t reference_mv) {
-    if (battery_mv <= POWER_SUPPLY_MIN_MV) return 0;
-    if (battery_mv >= reference_mv) return 100;
-    return (battery_mv - POWER_SUPPLY_MIN_MV) * 100 / ((int)reference_mv - POWER_SUPPLY_MIN_MV);
-}
-
 static bool ps_supports_property(Device*, PowerSupplyProperty property) {
     return property == POWER_SUPPLY_PROP_IS_CHARGING ||
         property == POWER_SUPPLY_PROP_VOLTAGE ||
@@ -97,10 +89,12 @@ static error_t ps_get_property(Device* device, PowerSupplyProperty property, Pow
         uint16_t battery_mv;
         error_t error = m5pm1_get_battery_voltage(parent, &battery_mv);
         if (error != ERROR_NONE) return error;
-        out_value->int_value = (property == POWER_SUPPLY_PROP_VOLTAGE)
-            ? battery_mv
-            : estimate_capacity_from_mv(battery_mv, GET_CONFIG(parent)->power_supply_reference_voltage_mv);
-        return ERROR_NONE;
+        const auto* config = GET_CONFIG(parent);
+        if (property == POWER_SUPPLY_PROP_VOLTAGE) {
+            out_value->int_value = battery_mv;
+            return ERROR_NONE;
+        }
+        return battery_get_capacity(config->monitored_battery, battery_mv, &out_value->int_value);
     }
 
     return ERROR_NOT_SUPPORTED;
@@ -112,8 +106,8 @@ static error_t ps_set_allowed_to_charge(Device*, bool) { return ERROR_NOT_SUPPOR
 static bool ps_supports_quick_charge(Device*) { return false; }
 static bool ps_is_quick_charge_enabled(Device*) { return false; }
 static error_t ps_set_quick_charge_enabled(Device*, bool) { return ERROR_NOT_SUPPORTED; }
-static bool ps_supports_power_off(Device*) { return true; }
-static error_t ps_power_off(Device* device) { return m5pm1_shutdown(device_get_parent(device)); }
+static bool ps_supports_power_off(Device*) { return false; }
+static error_t ps_power_off(Device*) { return ERROR_NOT_SUPPORTED; }
 
 static constexpr PowerSupplyApi M5PM1_POWER_SUPPLY_API = {
     .supports_property = ps_supports_property,
@@ -141,12 +135,50 @@ Driver m5pm1_power_supply_driver = {
     .internal = nullptr
 };
 
-struct M5pm1Internal {
-    Device* power_supply_device = nullptr;
+// ---------------------------------------------------------------------------
+// Power controller child device
+// ---------------------------------------------------------------------------
+
+static bool pc_supports(Device*, PowerAction action) {
+    return action == POWER_ACTION_POWER_OFF;
+}
+
+static error_t pc_request(Device* device, PowerAction action, uint32_t) {
+    if (action != POWER_ACTION_POWER_OFF) {
+        return ERROR_NOT_SUPPORTED;
+    }
+    return m5pm1_shutdown(device_get_parent(device));
+}
+
+static constexpr PowerControllerApi M5PM1_POWER_CONTROLLER_API = {
+    .supports = pc_supports,
+    .request = pc_request,
+    .get_wake_sources = nullptr,
+    .get_wake_cause = nullptr,
 };
 
-static error_t create_power_supply_child(Device* parent, Device*& out_child) {
-    auto* child = new(std::nothrow) Device { .address = 0, .name = "m5pm1-power-supply", .config = nullptr, .parent = nullptr, .flags = 0, .internal = nullptr };
+Driver m5pm1_power_controller_driver = {
+    .name = "m5pm1-power-controller",
+    .compatible = (const char*[]) { "m5pm1-power-controller", nullptr },
+    .start_device = nullptr,
+    .stop_device = nullptr,
+    .probe = nullptr,
+    .api = &M5PM1_POWER_CONTROLLER_API,
+    .device_type = &POWER_CONTROLLER_TYPE,
+    .internal = nullptr
+};
+
+// ---------------------------------------------------------------------------
+// Child devices
+// ---------------------------------------------------------------------------
+
+struct M5pm1Internal {
+    Device* power_supply_device = nullptr;
+    Device* power_controller_device = nullptr;
+};
+
+static error_t create_child(Device* parent, const char* name, Driver* driver, Device*& out_child) {
+    auto* child = new(std::nothrow) Device { .address = 0, .name = name, .config = nullptr, .parent = nullptr, .flags = 0, .internal = nullptr };
     if (child == nullptr) {
         return ERROR_OUT_OF_MEMORY;
     }
@@ -158,7 +190,7 @@ static error_t create_power_supply_child(Device* parent, Device*& out_child) {
     }
 
     device_set_parent(child, parent);
-    device_set_driver(child, &m5pm1_power_supply_driver);
+    device_set_driver(child, driver);
 
     error = device_add(child);
     if (error != ERROR_NONE) {
@@ -179,7 +211,7 @@ static error_t create_power_supply_child(Device* parent, Device*& out_child) {
     return ERROR_NONE;
 }
 
-static void destroy_power_supply_child(Device* child) {
+static void destroy_child(Device* child) {
     check(device_stop(child) == ERROR_NONE);
     check(device_remove(child) == ERROR_NONE);
     check(device_destruct(child) == ERROR_NONE);
@@ -217,8 +249,15 @@ static error_t start(Device* device) {
         return ERROR_OUT_OF_MEMORY;
     }
 
-    error_t error = create_power_supply_child(device, internal->power_supply_device);
+    error_t error = create_child(device, "m5pm1-power-supply", &m5pm1_power_supply_driver, internal->power_supply_device);
     if (error != ERROR_NONE) {
+        delete internal;
+        return error;
+    }
+
+    error = create_child(device, "m5pm1-power-controller", &m5pm1_power_controller_driver, internal->power_controller_device);
+    if (error != ERROR_NONE) {
+        destroy_child(internal->power_supply_device);
         delete internal;
         return error;
     }
@@ -281,7 +320,8 @@ static error_t start(Device* device) {
 
 static error_t stop(Device* device) {
     auto* internal = static_cast<M5pm1Internal*>(device_get_driver_data(device));
-    destroy_power_supply_child(internal->power_supply_device);
+    destroy_child(internal->power_controller_device);
+    destroy_child(internal->power_supply_device);
     device_set_driver_data(device, nullptr);
     delete internal;
     return ERROR_NONE;

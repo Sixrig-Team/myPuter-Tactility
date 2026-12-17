@@ -7,7 +7,9 @@
 #include <Tactility/app/crashdiagnostics/QrHelpers.h>
 #include <Tactility/app/crashdiagnostics/QrUrl.h>
 #include <Tactility/file/File.h>
+#include <Tactility/i18n/Localisation.h>
 
+#include <localisation/tr.h>
 #include <qrcode.h>
 #include <tactility/delay.h>
 #include <tactility/log.h>
@@ -21,10 +23,9 @@
 
 #include <sdkconfig.h>
 
-#include <iomanip>
+#include <cstdio>
 #include <memory>
 #include <new>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -47,36 +48,48 @@ const char* crashCauseToString(CrashCause cause) {
 }
 
 std::string formatCrashData(const CrashData& crashData) {
-    std::stringstream stream;
+    std::string text = "Cause: ";
+    text += crashCauseToString(crashData.cause);
+    text += "\nReason: ";
+    text += crashData.reason[0] != '\0' ? crashData.reason : "unknown";
+    text += "\nTask: ";
+    text += crashData.taskName;
+    text += "\n";
 
-    stream << "Cause: " << crashCauseToString(crashData.cause) << "\n";
-
-    stream << "Reason: ";
-    if (crashData.reason[0] != '\0') {
-         stream << crashData.reason;
-    } else {
-        stream << "unknown";
+    char number[16];
+    if (crashData.culprit[0] != '\0') {
+        snprintf(number, sizeof(number), "%08lx", static_cast<unsigned long>(crashData.culpritOffset));
+        text += "Culprit: ";
+        text += crashData.culprit;
+        text += " at offset ";
+        text += number;
+        text += "\n";
     }
-    stream << "\n";
 
-    stream << "Fault address: " << std::hex << std::setw(8) << std::setfill('0') << crashData.faultAddress << std::dec << "\n";
+    snprintf(number, sizeof(number), "%08lx", static_cast<unsigned long>(crashData.faultAddress));
+    text += "Fault address: ";
+    text += number;
+    text += "\n";
 
-    stream << "Callstack" << (crashData.callstackCorrupted ? " (corrupted)" : "") << ":";
+    text += "Callstack";
+    text += crashData.callstackCorrupted ? " (corrupted)" : "";
+    text += ":";
     if (crashData.callstackLength > 0) {
-        stream << "\n";
+        text += "\n";
         for (uint8_t i = 0; i < crashData.callstackLength; i++) {
 #if CONFIG_IDF_TARGET_ARCH_XTENSA
             uint32_t pc = esp_cpu_process_stack_pc(crashData.callstack[i].pc);
 #else
             uint32_t pc = crashData.callstack[i].pc; // No processing needed on RISC-V
 #endif
-            stream << std::hex << std::setw(8) << std::setfill('0') << pc << std::dec << " ";
+            snprintf(number, sizeof(number), "%08lx ", static_cast<unsigned long>(pc));
+            text += number;
         }
     } else {
-        stream << " empty" << "\n";
+        text += " empty\n";
     }
 
-    return stream.str();
+    return text;
 }
 
 // Best-effort: crash.txt is a convenience for offline inspection, not required for the app to work.
@@ -110,16 +123,16 @@ void showCrashScreen(boot::BootScreen& screen) {
     const auto& crash_data = getRtcCrashData();
     writeCrashLogFile(crash_data);
 
-    std::string prompt = boot::getInputPrompt("continue");
+    std::string prompt = boot::getInputPrompt(boot::bootTr(tr_noop("Press any key to continue")), boot::bootTr(tr_noop("Touch the screen to continue")));
     const bool has_input = !prompt.empty();
     if (!has_input) {
-        prompt = "Restart device";
+        prompt = boot::bootTr(tr_noop("Restart device"));
     }
     // Without a callstack, there's nothing worth reporting through the QR code
     if (crash_data.callstackLength == 0) {
-        std::vector<std::string> lines = { "Oops! We've crashed ..."};
+        std::vector<std::string> lines = { boot::bootTr(tr_noop("Oops! We've crashed ...")) };
         if (crash_data.cause != CrashCause::Unknown) {
-            lines.push_back(std::string("Only the cause is known: ") + crashCauseToString(crash_data.cause));
+            lines.push_back(i18n::format(boot::bootTr(tr_noop("Only the cause is known: {}")), { crashCauseToString(crash_data.cause) }));
         }
         lines.push_back(prompt);
         screen.show({}, lines);
@@ -127,7 +140,7 @@ void showCrashScreen(boot::BootScreen& screen) {
         return;
     }
 
-    const std::vector<std::string> lines = { "Oops! We've crashed ...", prompt };
+    const std::vector<std::string> lines = { boot::bootTr(tr_noop("Oops! We've crashed ...")), prompt };
 
     // The QR code links to a page that shows the crash details
     const std::string url = getUrlFromCrashData(crash_data);

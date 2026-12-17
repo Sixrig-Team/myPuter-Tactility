@@ -13,6 +13,7 @@
 #include <lvgl/lvgl.h>
 #include <lvgl/module.h>
 #include <lvgl/devices/keyboard_private.h>
+#include <jpeg_decoder.h>
 #include <png_decoder.h>
 
 extern struct LvglModuleConfig lvgl_module_config;
@@ -28,6 +29,10 @@ static bool task_mutex_initialised = false;
 static uint32_t task_max_sleep_ms = 10;
 static TaskHandle_t lvgl_task_handle = NULL;
 static bool lvgl_task_interrupt_requested = false;
+/** Set once LVGL has its devices and on_start was called */
+static bool lvgl_task_ready = false;
+/** Set once the stop can't be canceled anymore */
+static bool lvgl_task_stopping = false;
 
 // ESP32 gets LVGL's tick driven for free by esp_lvgl_port; POSIX has no such
 // helper, so lv_tick_get() would otherwise stay at 0 forever and every timer
@@ -81,6 +86,14 @@ static bool lvgl_task_is_interrupt_requested() {
     return result;
 }
 
+static bool lvgl_task_begin_stop() {
+    task_lock();
+    lvgl_task_stopping = lvgl_task_interrupt_requested;
+    bool result = lvgl_task_stopping;
+    task_unlock();
+    return result;
+}
+
 static void lvgl_task(void* arg) {
     uint32_t task_delay_ms = task_max_sleep_ms;
 
@@ -92,9 +105,13 @@ static void lvgl_task(void* arg) {
     // on_start must be called from the task, otherwise the display doesn't work
     if (lvgl_module_config.on_start) lvgl_module_config.on_start();
 
+    task_lock();
+    lvgl_task_ready = true;
+    task_unlock();
+
     lvgl_last_tick_millis = (uint32_t)get_millis();
 
-    while (!lvgl_task_is_interrupt_requested()) {
+    while (!lvgl_task_begin_stop()) {
         uint32_t now_millis = (uint32_t)get_millis();
         lv_tick_inc(now_millis - lvgl_last_tick_millis);
         lvgl_last_tick_millis = now_millis;
@@ -134,9 +151,12 @@ error_t lvgl_arch_start() {
     }
 
     lvgl_task_set_interrupted(false);
+    lvgl_task_ready = false;
+    lvgl_task_stopping = false;
 
     lv_init();
     lvgl_png_decoder_init();
+    lvgl_jpeg_decoder_init();
 
     // Must exist before devices/services are attached from the lvgl task below,
     // since those can immediately try to assign an indev to this group.
@@ -152,7 +172,17 @@ error_t lvgl_arch_start() {
         &lvgl_task_handle
     );
 
-    return (task_result == pdTRUE) ? ERROR_NONE : ERROR_RESOURCE;
+    if (task_result != pdTRUE) {
+        return ERROR_RESOURCE;
+    }
+
+    while (true) {
+        task_lock();
+        bool ready = lvgl_task_ready;
+        task_unlock();
+        if (ready) return ERROR_NONE;
+        delay_ticks(1);
+    }
 }
 
 error_t lvgl_arch_stop() {
@@ -167,7 +197,12 @@ error_t lvgl_arch_stop() {
         delay_ticks(LVGL_STOP_POLL_INTERVAL);
 
         if (get_ticks() - start_ticks > LVGL_STOP_TIMEOUT) {
-            return ERROR_TIMEOUT;
+            task_lock();
+            bool canceled = !lvgl_task_stopping;
+            if (canceled) lvgl_task_interrupt_requested = false;
+            task_unlock();
+            // LVGL keeps running, unless its task is already cleaning up
+            if (canceled) return ERROR_TIMEOUT;
         }
     }
 

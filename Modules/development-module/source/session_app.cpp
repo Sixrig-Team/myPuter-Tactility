@@ -79,6 +79,7 @@ void trustWork(void* context) {
 /** Writes the trust file on the file operations task, because this task can have its stack in external RAM */
 bool storeTrust(DevelopmentSession* session, Events& events) {
     FileOpsSubscription subscription {};
+    file_ops_tag(&subscription, "dev_session");
     if (file_ops_subscribe(&subscription, &events.group) != ERROR_NONE) {
         return false;
     }
@@ -157,6 +158,7 @@ bool handleFrame(Bridge& bridge, const DevelopmentFrame& frame) {
             if (frame.length == 4) {
                 const auto columns = static_cast<uint16_t>((frame.payload[0] << 8) | frame.payload[1]);
                 const auto rows = static_cast<uint16_t>((frame.payload[2] << 8) | frame.payload[3]);
+                app_stream_set_window_size(bridge.stdinStream, columns, rows);
                 app_stream_set_window_size(bridge.stdoutStream, columns, rows);
             }
             return true;
@@ -225,7 +227,7 @@ void runShell(DevelopmentSession* session, AppInstanceId self, Events& events) {
     AppStream stdoutStream {};
     const AppWindowSize windowSize { session->hello.columns, session->hello.rows };
     AppStreamBinding bindings[] = {
-        { STDIN_FILENO, &stdinStream, buffers->stdinBuffer, sizeof(buffers->stdinBuffer), &events.group, {}, -1 },
+        { STDIN_FILENO, &stdinStream, buffers->stdinBuffer, sizeof(buffers->stdinBuffer), &events.group, windowSize, -1 },
         { STDOUT_FILENO, &stdoutStream, buffers->stdoutBuffer, sizeof(buffers->stdoutBuffer), &events.group, windowSize, STDERR_FILENO },
     };
 

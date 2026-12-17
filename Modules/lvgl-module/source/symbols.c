@@ -2,6 +2,7 @@
 #include <lvgl/binfont.h>
 #include <lvgl/fonts.h>
 #include <lvgl/lvgl.h>
+#include <lvgl/listener.h>
 #include <lvgl/module.h>
 
 #include <lvgl/devices/display.h>
@@ -46,9 +47,14 @@ const struct ModuleSymbol lvgl_module_symbols[] = {
     DEFINE_MODULE_SYMBOL(lvgl_lock),
     DEFINE_MODULE_SYMBOL(lvgl_try_lock),
     DEFINE_MODULE_SYMBOL(lvgl_unlock),
+    DEFINE_MODULE_SYMBOL(lvgl_pause_rendering_at_start),
+    DEFINE_MODULE_SYMBOL(lvgl_resume_rendering),
     DEFINE_MODULE_SYMBOL(lvgl_run_on_task),
     DEFINE_MODULE_SYMBOL(lvgl_is_running),
     DEFINE_MODULE_SYMBOL(lvgl_get_ui_density),
+    // lvgl_listener
+    DEFINE_MODULE_SYMBOL(lvgl_listener_add),
+    DEFINE_MODULE_SYMBOL(lvgl_listener_remove),
     // lvgl_module
     DEFINE_MODULE_SYMBOL(lvgl_module),
     DEFINE_MODULE_SYMBOL(lvgl_module_configure),
@@ -99,12 +105,14 @@ const struct ModuleSymbol lvgl_module_symbols[] = {
     DEFINE_MODULE_SYMBOL(lvgl_pointer_get_default),
     DEFINE_MODULE_SYMBOL(lvgl_pointer_add),
     DEFINE_MODULE_SYMBOL(lvgl_pointer_get_slot_index),
+    DEFINE_MODULE_SYMBOL(lvgl_pointer_get_touches),
     DEFINE_MODULE_SYMBOL(lvgl_pointer_remove),
     // lvgl_ppa
     DEFINE_MODULE_SYMBOL(lvgl_ppa_is_supported),
     DEFINE_MODULE_SYMBOL(lvgl_ppa_supports_color_format),
     DEFINE_MODULE_SYMBOL(lvgl_ppa_get_or_create),
     DEFINE_MODULE_SYMBOL(lvgl_ppa_delete),
+    DEFINE_MODULE_SYMBOL(lvgl_ppa_uses_internal_memory),
     DEFINE_MODULE_SYMBOL(lvgl_ppa_rotate),
     // lvgl_grid_navigation
     DEFINE_MODULE_SYMBOL(lvgl_grid_navigation_add),
@@ -129,11 +137,14 @@ const struct ModuleSymbol lvgl_module_symbols[] = {
     // lvgl_svg
     DEFINE_MODULE_SYMBOL(lvgl_svg_rasterize_data),
     DEFINE_MODULE_SYMBOL(lvgl_svg_rasterize_file),
+    DEFINE_MODULE_SYMBOL(lvgl_svg_rasterize_file_fit),
     DEFINE_MODULE_SYMBOL(lvgl_svg_rasterize_variants),
     DEFINE_MODULE_SYMBOL(lvgl_svg_rasterize_file_variants),
     DEFINE_MODULE_SYMBOL(lvgl_svg_round_corners),
+    DEFINE_MODULE_SYMBOL(lvgl_svg_desaturate),
     // lvgl_badge
     DEFINE_MODULE_SYMBOL(lvgl_badge_create),
+    DEFINE_MODULE_SYMBOL(lvgl_warning_badge_create),
     // lvgl_focus_container
     DEFINE_MODULE_SYMBOL(lvgl_focus_container_create),
     // lvgl_page_indicator
@@ -340,6 +351,7 @@ const struct ModuleSymbol lvgl_module_symbols[] = {
     DEFINE_MODULE_SYMBOL(lv_obj_set_press_lock),
     DEFINE_MODULE_SYMBOL(lv_obj_is_layout_positioned),
     DEFINE_MODULE_SYMBOL(lv_obj_mark_layout_as_dirty),
+    DEFINE_MODULE_SYMBOL(lv_obj_get_style_bg_color),
     DEFINE_MODULE_SYMBOL(lv_obj_get_style_layout),
     DEFINE_MODULE_SYMBOL(lv_obj_update_layout),
     DEFINE_MODULE_SYMBOL(lv_obj_set_scroll_dir),
@@ -438,9 +450,12 @@ const struct ModuleSymbol lvgl_module_symbols[] = {
     DEFINE_MODULE_SYMBOL(lv_obj_get_style_text_color),
     DEFINE_MODULE_SYMBOL(lv_obj_set_style_max_width),
     DEFINE_MODULE_SYMBOL(lv_obj_get_style_text_font),
+    DEFINE_MODULE_SYMBOL(lv_obj_get_style_pad_column),
+    DEFINE_MODULE_SYMBOL(lv_obj_get_style_pad_left),
     DEFINE_MODULE_SYMBOL(lv_obj_add_style),
     DEFINE_MODULE_SYMBOL(lv_obj_remove_style),
     DEFINE_MODULE_SYMBOL(lv_obj_check_type),
+    DEFINE_MODULE_SYMBOL(lv_obj_has_class),
     DEFINE_MODULE_SYMBOL(lv_obj_is_in_widget_tree),
     DEFINE_MODULE_SYMBOL(lv_obj_get_event_count),
     DEFINE_MODULE_SYMBOL(lv_obj_get_event_dsc),
@@ -449,9 +464,26 @@ const struct ModuleSymbol lvgl_module_symbols[] = {
     DEFINE_MODULE_SYMBOL(lv_obj_get_scroll_x),
     DEFINE_MODULE_SYMBOL(lv_obj_move_background),
     DEFINE_MODULE_SYMBOL(lv_obj_scroll_by),
+    DEFINE_MODULE_SYMBOL(lv_obj_scroll_by_bounded),
     DEFINE_MODULE_SYMBOL(lv_obj_scroll_to),
     DEFINE_MODULE_SYMBOL(lv_obj_set_scroll_snap_x),
     DEFINE_MODULE_SYMBOL(lv_obj_set_scroll_snap_y),
+    DEFINE_MODULE_SYMBOL(lv_obj_get_scrollbar_area),
+    DEFINE_MODULE_SYMBOL(lv_obj_get_scrollbar_mode),
+    DEFINE_MODULE_SYMBOL(lv_obj_get_scroll_dir),
+    DEFINE_MODULE_SYMBOL(lv_obj_get_scroll_end),
+    DEFINE_MODULE_SYMBOL(lv_obj_get_scroll_left),
+    DEFINE_MODULE_SYMBOL(lv_obj_get_scroll_right),
+    DEFINE_MODULE_SYMBOL(lv_obj_get_scroll_snap_x),
+    DEFINE_MODULE_SYMBOL(lv_obj_get_scroll_snap_y),
+    DEFINE_MODULE_SYMBOL(lv_obj_get_scroll_top),
+    DEFINE_MODULE_SYMBOL(lv_obj_is_scrolling),
+    DEFINE_MODULE_SYMBOL(lv_obj_readjust_scroll),
+    DEFINE_MODULE_SYMBOL(lv_obj_scrollbar_invalidate),
+    DEFINE_MODULE_SYMBOL(lv_obj_scroll_to_view_recursive),
+    DEFINE_MODULE_SYMBOL(lv_obj_scroll_to_x),
+    DEFINE_MODULE_SYMBOL(lv_obj_stop_scroll_anim),
+    DEFINE_MODULE_SYMBOL(lv_obj_update_snap),
     DEFINE_MODULE_SYMBOL(lv_obj_set_style_bg_grad_color),
     DEFINE_MODULE_SYMBOL(lv_obj_set_style_bg_grad_dir),
     DEFINE_MODULE_SYMBOL(lv_obj_set_style_shadow_offset_x),

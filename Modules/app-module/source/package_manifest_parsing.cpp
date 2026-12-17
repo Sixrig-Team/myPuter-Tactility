@@ -6,8 +6,8 @@
 #include <tactility/log.h>
 
 #include <cctype>
+#include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <map>
 #include <string>
 
@@ -60,14 +60,28 @@ bool validate_csv_list(const std::string& value, bool (*is_valid_item)(const std
  * skipped. Deliberately a local, minimal re-implementation rather than depending on Tactility's
  * file::loadPropertiesFile() - app-module (like every other kernel module) may not depend upward
  * on the Tactility layer. */
+/** Reads a line without its line break. @return false at the end of the file */
+bool read_line(FILE* file, std::string& out_line) {
+    out_line.clear();
+    char buffer[128];
+    while (fgets(buffer, sizeof(buffer), file) != nullptr) {
+        out_line += buffer;
+        if (!out_line.empty() && out_line.back() == '\n') {
+            out_line.pop_back();
+            return true;
+        }
+    }
+    return !out_line.empty();
+}
+
 bool load_properties(const std::string& path, std::map<std::string, std::string>& out_properties) {
-    std::ifstream file(path);
-    if (!file.is_open()) {
+    FILE* file = fopen(path.c_str(), "r");
+    if (file == nullptr) {
         return false;
     }
 
     std::string line;
-    while (std::getline(file, line)) {
+    while (read_line(file, line)) {
         auto trimmed_line = trim(line);
 
         if (trimmed_line.empty() || trimmed_line.starts_with("#")) {
@@ -85,6 +99,7 @@ bool load_properties(const std::string& path, std::map<std::string, std::string>
         out_properties[key] = value;
     }
 
+    fclose(file);
     return true;
 }
 
@@ -141,6 +156,16 @@ bool app_package_manifest_is_valid_binary_name(const std::string& value) {
     return !value.empty() && value.size() <= APP_MANIFEST_BINARY_LENGTH && validate_string(value, [](char c) {
         return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '.' || c == '_' || c == '-';
     });
+}
+
+bool app_package_manifest_is_valid_extension(const std::string& value) {
+    return !value.empty() && value.size() <= APP_FILE_EXTENSION_LENGTH && validate_string(value, [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0;
+    });
+}
+
+bool app_package_manifest_is_valid_extension_list(const std::string& value) {
+    return validate_csv_list(value, app_package_manifest_is_valid_extension);
 }
 
 bool app_package_manifest_copy_bounded(char* dest, size_t dest_size, const std::string& value) {
@@ -218,4 +243,58 @@ error_t app_package_manifest_parse_module_binaries(const char* path, std::vector
         return package_manifest_parse_module_binaries_v3(properties, out_binaries);
     }
     return ERROR_NONE;
+}
+
+error_t package_manifest_find_localised_name(const std::map<std::string, std::string>& properties, const std::string& app_id, const std::string& locale, std::string& out_name) {
+    // Only V3 has the "app.<index>." blocks
+    const auto version = properties.find("manifest.version");
+    if (version == properties.end() || version->second != "0.3" || locale.empty()) {
+        return ERROR_NOT_FOUND;
+    }
+
+    // The block of the app: "app.<index>.id=<app id>"
+    std::string prefix;
+    for (const auto& [key, value] : properties) {
+        if (value != app_id || key.size() <= 7 || !key.starts_with("app.") || !key.ends_with(".id")) {
+            continue;
+        }
+        const auto index = key.substr(4, key.size() - 7);
+        if (app_package_manifest_validate_string(index, [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; })) {
+            prefix = key.substr(0, key.size() - 2);
+            break;
+        }
+    }
+    if (prefix.empty()) {
+        return ERROR_NOT_FOUND;
+    }
+
+    // The exact locale ("de-DE"), then the language ("de")
+    auto iterator = properties.find(prefix + "name." + locale);
+    const auto separator = locale.find('-');
+    if (iterator == properties.end() && separator != std::string::npos) {
+        iterator = properties.find(prefix + "name." + locale.substr(0, separator));
+    }
+    if (iterator == properties.end()) {
+        return ERROR_NOT_FOUND;
+    }
+
+    if (!app_manifest_localised_name_is_valid(iterator->second.c_str())) {
+        LOG_W(TAG, "Invalid %s", iterator->first.c_str());
+        return ERROR_INVALID_ARGUMENT;
+    }
+    out_name = iterator->second;
+    return ERROR_NONE;
+}
+
+error_t app_package_manifest_get_localised_name(const char* path, const char* app_id, const char* locale, char* out_name, size_t out_name_size) {
+    std::map<std::string, std::string> properties;
+    if (!load_properties(path, properties)) {
+        return ERROR_NOT_FOUND;
+    }
+    std::string name;
+    const error_t result = package_manifest_find_localised_name(properties, app_id, locale, name);
+    if (result != ERROR_NONE) {
+        return result;
+    }
+    return app_package_manifest_copy_bounded(out_name, out_name_size, name) ? ERROR_NONE : ERROR_BUFFER_OVERFLOW;
 }

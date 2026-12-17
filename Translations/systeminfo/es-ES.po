@@ -113,3 +113,21 @@ msgstr "{} min"
 
 msgid "{} · {} cores"
 msgstr "{} · {} núcleos"
+
+msgid "Build"
+msgstr "Compilación"
+
+msgid "Created"
+msgstr "Creado"
+
+msgid "Source"
+msgstr "Origen"
+
+msgid "Pull request #{}"
+msgstr "Pull request #{}"
+
+msgid "Local build"
+msgstr "Compilación local"
+
+msgid "Branch {}"
+msgstr "Rama {}"

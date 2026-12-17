@@ -41,8 +41,8 @@ struct LoadJob {
     bool selectFirst;
     /** Whether the result is ready and the apply is scheduled. Guarded by the LVGL lock. */
     bool done = false;
-    LvglFilesCallbacks callbacks;
-    tt::std::vector<Entry> entries;
+    LvglFilesCallbacks callbacks = {};
+    tt::std::vector<Entry> entries = {};
     error_t error = ERROR_NONE;
 };
 
@@ -230,6 +230,7 @@ void collect(lv_obj_t* grid, void* userData) {
             .image_recolor = icon.image_recolor,
             .user_data = nullptr,
             .checked = self->callbacks.is_checked != nullptr && self->callbacks.is_checked(self->obj, &entry.entry, entry.kind, self->callbacks.user_data),
+            .warning = false,
         };
         lvgl_tile_grid_add_item(grid, &item);
     }

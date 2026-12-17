@@ -4,6 +4,7 @@
 #include <app/manager.h>
 #include <app/package_manifest.h>
 
+#include <app/private/binary_path.h>
 #include <app/private/fs.h>
 #include <app/private/ledger.h>
 #include <app/private/manager_internal.h>
@@ -92,6 +93,23 @@ bool ensure_directory_recursive(const std::string& path) {
 bool delete_recursively(const std::string& path) {
     LOG_I(TAG, "Deleting %s...", path.c_str());
     return app_fs_delete_recursively(path);
+}
+
+/** @return true when the directory holds at least one file */
+bool has_file(const std::string& path) {
+    DIR* directory = opendir(path.c_str());
+    if (directory == nullptr) {
+        return false;
+    }
+    bool found = false;
+    while (const dirent* entry = readdir(directory)) {
+        if (entry->d_name[0] != '.' && app_fs_is_file(path + "/" + entry->d_name)) {
+            found = true;
+            break;
+        }
+    }
+    closedir(directory);
+    return found;
 }
 
 bool get_app_install_directory(std::string& out_path) {
@@ -314,6 +332,13 @@ error_t register_installed_package_locked(const PackageManifest& package, const 
         return add_package_result;
     }
 
+    // The apps that can start also open their files
+    if (app_package_manifest_is_runnable(&package)) {
+        for (size_t i = 0; i < count; i++) {
+            app_manager_set_file_extensions_of(&bindings[i]);
+        }
+    }
+
     registry.apps[package.id] = std::move(record);
     return ERROR_NONE;
 }
@@ -348,7 +373,12 @@ error_t uninstall_locked(const std::string& package_id) {
         return ERROR_NOT_FOUND;
     }
 
-    // First, because a module that is in use makes the whole uninstall fail before anything changed
+    // First, because the apps of a package can use its modules
+    for (const auto& manifest : iterator->second->owned.manifests) {
+        stop_all_instances_of(manifest.id);
+    }
+
+    // Before the rest, because a module that is in use makes the uninstall fail before anything is removed
     error_t unload_result = app_module_loader_unload_package(package_id);
     if (unload_result != ERROR_NONE) {
         return unload_result;
@@ -359,6 +389,7 @@ error_t uninstall_locked(const std::string& package_id) {
         if (manifest.location.type != APP_LOCATION_PATH) {
             continue;
         }
+        // An app can be started again while the modules are unloaded
         stop_all_instances_of(manifest.id);
         app_manager_remove(manifest.id);
     }
@@ -442,6 +473,14 @@ static error_t install_package(const char* source_path) {
         return ERROR_INVALID_ARGUMENT;
     }
 
+    // A package with binaries needs them for this platform, whatever its manifest claims
+    if (app_fs_is_directory(staging_path + "/bin") && !has_file(app_resolve_platform_binary_directory(staging_path))) {
+        LOG_E(TAG, "Install failed: %s has no binaries for this platform", package.id);
+        delete_recursively(staging_path);
+        release_staging_lock(staging_path);
+        return ERROR_NOT_SUPPORTED;
+    }
+
     auto& registry = install_registry();
     mutex_lock(&registry.mutex);
 
@@ -462,9 +501,12 @@ static error_t install_package(const char* source_path) {
     // here (register_installed_package_locked() below still defends against a stale registration
     // per individual id, e.g. one left by app_manager_install_path_scan()'s separate registry).
     error_t replace_result = uninstall_locked(package.id);
-    // Modules of a package that was registered by a scan are not part of the install registry
+    // A package that was registered by a scan is not part of the install registry
     if (replace_result == ERROR_NOT_FOUND) {
-        replace_result = app_module_loader_unload_package(package.id);
+        replace_result = app_manager_install_path_release(package.id);
+        if (replace_result == ERROR_NOT_FOUND) {
+            replace_result = ERROR_NONE;
+        }
     }
     if (replace_result != ERROR_NONE) {
         LOG_E(TAG, "Install failed: the installed %s can't be replaced: %s", package.id, error_to_string(replace_result));
@@ -488,7 +530,7 @@ static error_t install_package(const char* source_path) {
 
     // app_bindings.size(), not package.app_manifest_count - the safe bound to index by.
     error_t add_result = register_installed_package_locked(package, final_path, app_bindings.data(), app_bindings.size());
-    if (add_result == ERROR_NONE && app_package_manifest_is_compatible(&package)) {
+    if (add_result == ERROR_NONE && app_package_manifest_is_runnable(&package)) {
         std::vector<std::string> module_binaries;
         error_t module_result = app_package_manifest_parse_module_binaries((final_path + "/manifest.properties").c_str(), module_binaries);
         if (module_result == ERROR_NONE) {
@@ -530,11 +572,11 @@ error_t app_uninstall(const char* app_id) {
     auto& registry = install_registry();
     mutex_lock(&registry.mutex);
     error_t error = uninstall_locked(app_id);
-    mutex_unlock(&registry.mutex);
-
     if (error == ERROR_NOT_FOUND) {
+        // With the registry locked, because an install can replace a scanned package
         error = app_manager_install_path_uninstall(app_id);
     }
+    mutex_unlock(&registry.mutex);
 
     if (error == ERROR_NONE) {
         LOG_I(TAG, "Uninstalled %s", app_id);

@@ -58,6 +58,154 @@ TEST_CASE("Module registration") {
     CHECK_EQ(module_remove(&module), ERROR_NONE);
 }
 
+TEST_CASE("A module that was added before it was constructed can be ensured") {
+    static int symbol = 1;
+    static const struct ModuleSymbol symbols[] = { DEFINE_MODULE_SYMBOL(symbol), MODULE_SYMBOL_TERMINATOR };
+    struct Module module = { .name = "test", .start = test_start, .stop = test_stop, .symbols = symbols, .internal = nullptr };
+
+    REQUIRE_EQ(module_add(&module), ERROR_NONE);
+    CHECK_EQ(module_ensure_added(&module), ERROR_NONE);
+    CHECK_EQ(module_ensure_added(&module), ERROR_NONE);
+    uintptr_t address = 0;
+    CHECK(module_resolve_symbol_global("symbol", &address));
+    CHECK_EQ(module_ensure_destructed(&module), ERROR_NONE);
+}
+
+static int indexed_symbol_one = 1;
+static int indexed_symbol_two = 2;
+
+namespace {
+
+/** Releases the index when a failed REQUIRE unwinds the test. */
+class IndexSession {
+public:
+    IndexSession() { module_symbol_index_acquire(); }
+    ~IndexSession() { module_symbol_index_release(); }
+    IndexSession(const IndexSession&) = delete;
+    IndexSession& operator=(const IndexSession&) = delete;
+};
+
+/** Destructs the module when a failed REQUIRE unwinds the test. */
+class ModuleRegistration {
+public:
+    explicit ModuleRegistration(Module* module) : module(module) {}
+    ~ModuleRegistration() {
+        if (module->internal != nullptr) {
+            (void)module_ensure_destructed(module);
+        }
+    }
+    ModuleRegistration(const ModuleRegistration&) = delete;
+    ModuleRegistration& operator=(const ModuleRegistration&) = delete;
+
+private:
+    Module* module;
+};
+
+} // namespace
+
+static const struct ModuleSymbol indexed_symbols[] = {
+    DEFINE_MODULE_SYMBOL(indexed_symbol_one),
+    {"duplicate_symbol", &indexed_symbol_one},
+    {"duplicate_symbol", &indexed_symbol_two},
+    DEFINE_MODULE_SYMBOL(indexed_symbol_two),
+    MODULE_SYMBOL_TERMINATOR
+};
+
+TEST_CASE("Module symbol indexes are built on demand and keep the first duplicate") {
+    struct Module module = {
+        .name = "indexed_test",
+        .start = test_start,
+        .stop = test_stop,
+        .symbols = indexed_symbols,
+        .internal = nullptr
+    };
+
+    ModuleRegistration registration(&module);
+    REQUIRE_EQ(module_construct(&module), ERROR_NONE);
+    REQUIRE_EQ(module_add(&module), ERROR_NONE);
+
+    uintptr_t address = 0;
+    // Without an index the linear scan still resolves everything.
+    REQUIRE(module_resolve_symbol(&module, "indexed_symbol_one", &address));
+    CHECK_EQ(address, reinterpret_cast<uintptr_t>(&indexed_symbol_one));
+
+    {
+        IndexSession index;
+
+        REQUIRE(module_resolve_symbol(&module, "indexed_symbol_two", &address));
+        CHECK_EQ(address, reinterpret_cast<uintptr_t>(&indexed_symbol_two));
+
+        // A name exported twice keeps the first table entry, like the linear scan does.
+        REQUIRE(module_resolve_symbol(&module, "duplicate_symbol", &address));
+        CHECK_EQ(address, reinterpret_cast<uintptr_t>(&indexed_symbol_one));
+
+        CHECK_FALSE(module_resolve_symbol(&module, "missing_symbol", &address));
+
+        // The global lookup goes through the same index.
+        REQUIRE(module_resolve_symbol_global("indexed_symbol_two", &address));
+        CHECK_EQ(address, reinterpret_cast<uintptr_t>(&indexed_symbol_two));
+
+        // Reference counted: a nested acquire/release leaves the index in place.
+        {
+            IndexSession nested;
+        }
+        REQUIRE(module_resolve_symbol(&module, "indexed_symbol_one", &address));
+    }
+
+    // Back on the linear scan, resolution still works.
+    REQUIRE(module_resolve_symbol(&module, "indexed_symbol_two", &address));
+    CHECK_EQ(address, reinterpret_cast<uintptr_t>(&indexed_symbol_two));
+
+    // Removing a module while the index is active clears its entry.
+    {
+        IndexSession index;
+        REQUIRE_EQ(module_remove(&module), ERROR_NONE);
+        CHECK_FALSE(module_resolve_symbol(&module, "indexed_symbol_two", &address));
+        CHECK_FALSE(module_resolve_symbol_global("indexed_symbol_two", &address));
+    }
+
+    CHECK_EQ(module_destruct(&module), ERROR_NONE);
+}
+
+static int late_symbol_target = 0;
+static const struct ModuleSymbol late_symbols[] = {
+    {"late_symbol", &late_symbol_target},
+    MODULE_SYMBOL_TERMINATOR
+};
+
+TEST_CASE("A module added while indexes are active falls back to the scan") {
+    struct Module module = {
+        .name = "late_indexed_test",
+        .start = test_start,
+        .stop = test_stop,
+        .symbols = late_symbols,
+        .internal = nullptr
+    };
+
+    ModuleRegistration registration(&module);
+    {
+        IndexSession index;
+        REQUIRE_EQ(module_construct(&module), ERROR_NONE);
+        REQUIRE_EQ(module_add(&module), ERROR_NONE);
+
+        // No room was reserved for it, so this goes through the linear scan.
+        uintptr_t address = 0;
+        REQUIRE(module_resolve_symbol(&module, "late_symbol", &address));
+        CHECK_EQ(address, reinterpret_cast<uintptr_t>(&late_symbol_target));
+    }
+
+    // The next acquire covers it.
+    {
+        IndexSession index;
+        uintptr_t address = 0;
+        REQUIRE(module_resolve_symbol(&module, "late_symbol", &address));
+        CHECK_EQ(address, reinterpret_cast<uintptr_t>(&late_symbol_target));
+    }
+
+    REQUIRE_EQ(module_remove(&module), ERROR_NONE);
+    CHECK_EQ(module_destruct(&module), ERROR_NONE);
+}
+
 TEST_CASE("Module lifecycle") {
     start_called = false;
     stop_called = false;
@@ -492,4 +640,37 @@ TEST_CASE("Module external flag") {
     // The flag does not outlive the construction
     CHECK_EQ(module_destruct(&module), ERROR_NONE);
     CHECK_EQ(module_is_external(&module), false);
+}
+
+TEST_CASE("module_ensure_added makes symbols resolvable without starting the module") {
+    static int start_count = 0;
+    start_count = 0;
+    static int value = 0;
+    const ModuleSymbol symbols[] = {
+        { .name = "test_ensure_added_symbol", .symbol = &value },
+        MODULE_SYMBOL_TERMINATOR
+    };
+    Module module = {
+        .name = "test_ensure_added",
+        .start = [] { start_count++; return ERROR_NONE; },
+        .stop = [] { return ERROR_NONE; },
+        .drivers = nullptr,
+        .symbols = symbols,
+        .internal = nullptr
+    };
+
+    uintptr_t address = 0;
+    CHECK_FALSE(module_resolve_symbol_global("test_ensure_added_symbol", &address));
+
+    CHECK_EQ(module_ensure_added(&module), ERROR_NONE);
+    CHECK_EQ(module_ensure_added(&module), ERROR_NONE);
+    CHECK_EQ(start_count, 0);
+    CHECK_FALSE(module_is_started(&module));
+    CHECK(module_resolve_symbol_global("test_ensure_added_symbol", &address));
+    CHECK_EQ(address, reinterpret_cast<uintptr_t>(&value));
+
+    CHECK_EQ(module_ensure_started(&module), ERROR_NONE);
+    CHECK_EQ(start_count, 1);
+
+    CHECK_EQ(module_ensure_destructed(&module), ERROR_NONE);
 }

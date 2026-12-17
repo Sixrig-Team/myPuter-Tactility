@@ -9,5 +9,7 @@ class TerminalRenderer;
  * keyboards itself.
  * @param[in] renderer not yet begun, begun and ended by this call
  * @param[in] touchToExit whether touching the screen exits a keyboard-less terminal
+ * @param[in] scriptPath a script that the shell runs before its session starts, or nullptr
+ * @param[in] onSettingsRequested called from the I/O task when Ctrl+, is pressed, or nullptr
  */
-void runTerminal(struct Device* display, TerminalRenderer& renderer, bool touchToExit);
+void runTerminal(struct Device* display, TerminalRenderer& renderer, bool touchToExit, const char* scriptPath, void (*onSettingsRequested)() = nullptr);

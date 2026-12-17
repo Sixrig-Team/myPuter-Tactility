@@ -224,3 +224,67 @@ TEST_CASE("app hub: urls are built from the base url of a repository") {
     CHECK_EQ(app_hub_catalog_get_download_url("https://example.com/apps", "a-1.app").rfind("https://example.com/apps/", 0), 0u);
     CHECK_NE(app_hub_catalog_get_page_url("https://example.com/apps", 2).find("-2.json"), std::string::npos);
 }
+
+TEST_CASE("app hub: releases read the stable catalog of their major version") {
+    CHECK_EQ(app_hub_catalog_get_catalog_folder("2.1.0"), "stable/2");
+    CHECK_EQ(app_hub_catalog_get_catalog_folder("10.0.3"), "stable/10");
+}
+
+TEST_CASE("app hub: beta, develop and snapshot builds read the beta catalog") {
+    CHECK_EQ(app_hub_catalog_get_catalog_folder("2.1.0-beta.3"), "beta/2");
+    CHECK_EQ(app_hub_catalog_get_catalog_folder("2.1.0-dev"), "beta/2");
+}
+
+TEST_CASE("app hub: versions before 1.0.0 read the catalog of their minor version") {
+    CHECK_EQ(app_hub_catalog_get_catalog_folder("0.8.0"), "stable/0.8");
+    CHECK_EQ(app_hub_catalog_get_catalog_folder("0.8.1"), "stable/0.8");
+    CHECK_EQ(app_hub_catalog_get_catalog_folder("0.8.0-dev"), "beta/0.8");
+    CHECK_EQ(app_hub_catalog_get_catalog_folder("0.10.0-beta.1"), "beta/0.10");
+}
+
+TEST_CASE("app hub: urls contain the catalog folder of the firmware") {
+    const auto folder = app_hub_catalog_get_catalog_folder(TT_VERSION);
+    CHECK_EQ(app_hub_catalog_get_download_url("https://example.com/apps", "a-1.app"), "https://example.com/apps/" + folder + "/a-1.app");
+}
+
+TEST_CASE("app hub: the locales of the translated lists are read") {
+    const auto path = writeAppsJson(R"({"pageCount": 1, "locales": ["de-DE", "ja"], "apps": []})");
+    std::vector<std::string> locales;
+    REQUIRE(app_hub_catalog_read_locales(path.c_str(), locales));
+    CHECK_EQ(locales, std::vector<std::string> { "de-DE", "ja" });
+    remove(path.c_str());
+
+    const auto without = writeAppsJson(R"({"pageCount": 1, "apps": []})");
+    REQUIRE(app_hub_catalog_read_locales(without.c_str(), locales));
+    CHECK(locales.empty());
+    remove(without.c_str());
+}
+
+TEST_CASE("app hub: a translated list is picked for the locale, then for the language") {
+    const std::vector<std::string> locales { "de-DE", "ja" };
+    CHECK_EQ(app_hub_catalog_pick_locale(locales, "de-DE"), "de-DE");
+    CHECK_EQ(app_hub_catalog_pick_locale(locales, "ja-JP"), "ja");
+    CHECK_EQ(app_hub_catalog_pick_locale(locales, "de-AT"), "");
+    CHECK_EQ(app_hub_catalog_pick_locale(locales, "en-US"), "");
+    CHECK_EQ(app_hub_catalog_pick_locale(locales, nullptr), "");
+}
+
+TEST_CASE("app hub: a translated list has its own url") {
+    const auto url = app_hub_catalog_get_page_url("https://example.com/apps", 2, "de-DE");
+    CHECK_NE(url.find("-de-DE-2.json"), std::string::npos);
+}
+
+TEST_CASE("app hub: the description of the details is translated") {
+    const auto path = writeAppsJson(R"({"appId": "a", "appVersionName": "1.2", "appDescription": "Long", "targetSdk": "0.8.0", "targetPlatforms": [], "file": "a-1.app",
+        "appDescriptionTranslations": {"de-DE": "Lang", "ja": "長い"}})");
+    AppHubCatalogDetails details;
+    REQUIRE(app_hub_catalog_read_details(path.c_str(), details, "de-DE"));
+    CHECK_EQ(details.description, "Lang");
+    REQUIRE(app_hub_catalog_read_details(path.c_str(), details, "ja-JP"));
+    CHECK_EQ(details.description, "長い");
+    REQUIRE(app_hub_catalog_read_details(path.c_str(), details, "fr-FR"));
+    CHECK_EQ(details.description, "Long");
+    REQUIRE(app_hub_catalog_read_details(path.c_str(), details));
+    CHECK_EQ(details.description, "Long");
+    remove(path.c_str());
+}

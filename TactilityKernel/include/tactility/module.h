@@ -132,6 +132,14 @@ error_t module_stop(struct Module* module);
 error_t module_construct_add_start(struct Module* module);
 
 /**
+ * @brief Tries to ensure the module is constructed and added, without starting it.
+ * Its symbols can be resolved from then on.
+ * @param module the module
+ * @return ERROR_NONE if module is added
+ */
+error_t module_ensure_added(struct Module* module);
+
+/**
  * @brief Tries to ensure the module is in a started state.
  * Calls module_construct if needed, calls module_add if needed, calls module_start if needed.
  * @param module the module
@@ -249,6 +257,22 @@ bool module_resolve_symbol_global_get(const char* symbol_name, uintptr_t* symbol
  * @return true if the symbol was found. The module is referenced then.
  */
 bool module_resolve_symbol_global_get_code(const char* symbol_name, uintptr_t* symbol_address, struct Module** out_module);
+
+/**
+ * @brief Build symbol lookup indexes for all added modules.
+ * @details Optional. Resolution works without this, but scans every module's symbol table
+ * linearly. The indexes live in a single allocation and are reference counted; every call must be
+ * paired with module_symbol_index_release(). Intended to wrap ELF relocation, which is the only
+ * phase that resolves many symbols by name. Idle systems keep no index memory. If the allocation
+ * fails, lookups fall back to the linear scan.
+ */
+void module_symbol_index_acquire(void);
+
+/**
+ * @brief Release indexes built by module_symbol_index_acquire().
+ * @details The last release frees them and returns every module to the linear scan.
+ */
+void module_symbol_index_release(void);
 
 #ifdef __cplusplus
 }

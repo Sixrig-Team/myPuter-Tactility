@@ -9,6 +9,8 @@ import shutil
 import glob
 import sys
 
+from build_version import read_build_version
+
 def map_copy(mappings, target_base):
     """
     Helper function to map input files/directories to output files/directories.
@@ -62,6 +64,79 @@ def map_copy(mappings, target_base):
 
             os.makedirs(os.path.dirname(final_dst), exist_ok=True)
             shutil.copy2(src, final_dst)
+
+# Headers and licenses of libraries that a module exposes from outside its own directory
+MODULE_EXTRA_MAPPINGS = {
+    'json-stream-module': [
+        {'src': 'Libraries/json-stream/include/json/*.h', 'dst': 'Modules/json-stream-module/include/json/'},
+        {'src': 'Libraries/json-stream/LICENSE', 'dst': 'Modules/json-stream-module/LICENSE-json-stream.txt'},
+    ],
+    'miniz-module': [
+        {'src': 'Libraries/miniz/miniz/miniz*.h', 'dst': 'Modules/miniz-module/include/'},
+        {'src': 'Libraries/miniz/miniz/LICENSE', 'dst': 'Modules/miniz-module/LICENSE-miniz.txt'},
+    ],
+    'nanopb-module': [
+        {'src': 'Libraries/nanopb/pb*.h', 'dst': 'Modules/nanopb-module/include/'},
+        {'src': 'Libraries/nanopb/LICENSE.txt', 'dst': 'Modules/nanopb-module/LICENSE-nanopb.txt'},
+    ],
+}
+
+# The SDK modules whose headers the public headers of a module include. An app that requires the
+# module gets these too.
+MODULE_SDK_REQUIRES = {
+    'app-hub-module': ['app-module'],
+    'binfont-module': ['graphics-module'],
+    'jpeg-module': ['graphics-module'],
+    'lvgl-window-manager-module': ['app-module', 'lvgl-module'],
+}
+
+def get_module_sdk_requires(module_name):
+    return MODULE_SDK_REQUIRES.get(module_name, [])
+
+def get_module_mappings(module_name, binary_path):
+    """
+    The headers, documentation and compiled library of a module.
+    binary_path: the library that the build produced for the module
+    """
+    return [
+        {'src': f'Modules/{module_name}/include/**', 'dst': f'Modules/{module_name}/include/'},
+        {'src': f'Modules/{module_name}/*.md', 'dst': f'Modules/{module_name}/'},
+        {'src': binary_path, 'dst': f'Modules/{module_name}/binary/lib{module_name}.a'},
+    ] + MODULE_EXTRA_MAPPINGS.get(module_name, [])
+
+def get_common_mappings():
+    """The files of the SDK that are the same for every platform: everything but compiled libraries and platform configuration"""
+    return [
+        # TactilityFreeRtos
+        {'src': 'TactilityFreeRtos/Include/**', 'dst': 'Libraries/TactilityFreeRtos/Include/'},
+        {'src': 'TactilityFreeRtos/CMakeLists.txt', 'dst': 'Libraries/TactilityFreeRtos/'},
+        {'src': 'TactilityFreeRtos/LICENSE*.*', 'dst': 'Libraries/TactilityFreeRtos/'},
+        # TactilityKernel
+        {'src': 'TactilityKernel/include/**', 'dst': 'Libraries/TactilityKernel/include/'},
+        {'src': 'TactilityKernel/include-cpp/**', 'dst': 'Libraries/TactilityKernel/include-cpp/'},
+        {'src': 'TactilityKernel/CMakeLists.txt', 'dst': 'Libraries/TactilityKernel/'},
+        {'src': 'TactilityKernel/*.md', 'dst': 'Libraries/TactilityKernel/'},
+        # lvgl (basics)
+        {'src': 'Libraries/lvgl/lvgl.h', 'dst': 'Libraries/lvgl/include/'},
+        {'src': 'Libraries/lvgl/lvgl_private.h', 'dst': 'Libraries/lvgl/include/'},
+        {'src': 'Libraries/lvgl/include/**/*.h', 'dst': 'Libraries/lvgl/include/include/'},
+        {'src': 'Libraries/lvgl/LICENCE*.*', 'dst': 'Libraries/lvgl/'},
+        {'src': 'Libraries/lvgl/src/**/*.h', 'dst': 'Libraries/lvgl/include/src/'},
+        # minitar
+        {'src': 'Libraries/minitar/minitar/minitar.h', 'dst': 'Libraries/minitar/include/'},
+        {'src': 'Libraries/minitar/minitar/LICENSE*', 'dst': 'Libraries/minitar/'},
+        # minmea
+        {'src': 'Libraries/minmea/Include/**', 'dst': 'Libraries/minmea/include/'},
+        {'src': 'Libraries/minmea/CMakeLists.txt', 'dst': 'Libraries/minmea/'},
+        {'src': 'Libraries/minmea/README.md', 'dst': 'Libraries/minmea/'},
+        {'src': 'Libraries/minmea/LICENSE*.*', 'dst': 'Libraries/minmea/'},
+        {'src': 'Libraries/minmea/COPYING', 'dst': 'Libraries/minmea/'},
+    ]
+
+def write_version_file(target_path):
+    """The SDK's version.txt holds the version of the build, see Buildscripts/build_version.py"""
+    with open(os.path.join(target_path, "version.txt"), "w") as f:
+        f.write(read_build_version())
 
 def write_module_cmakelists(path, content):
     with open(path, 'w') as f:

@@ -31,16 +31,10 @@ void write(const char* text) {
     write(text, strlen(text));
 }
 
-int g_terminalColumns = 80;
-
 } // namespace
 
 void LineEditor::setTerminalColumns(int columns) {
-    g_terminalColumns = (columns > 0) ? columns : 80;
-}
-
-int LineEditor::terminalColumns() const {
-    return g_terminalColumns;
+    terminalColumns = (columns > 0) ? columns : 80;
 }
 
 /** Screen columns a string occupies, ignoring SGR escape sequences, which are zero-width. */
@@ -77,11 +71,13 @@ void LineEditor::begin(const char* newPrompt) {
     // refresh erase rows that belong to output above.
     drawnRows = 1;
     drawnCursorRow = 0;
+    // A program can exit with application cursor keys on, which makes the arrow keys send ESC O
+    write("\x1B[?1l");
     write(prompt);
 }
 
 void LineEditor::refresh() {
-    const int columns = terminalColumns();
+    const int columns = terminalColumns;
     // Columns, not bytes: a coloured prompt carries escapes that take no screen space.
     const size_t promptLength = promptWidth;
 
@@ -216,7 +212,7 @@ void LineEditor::insert(char c) {
         // follow that, or a later refresh() would erase fewer rows than the line occupies.
         write(&c, 1);
         const size_t total = promptWidth + length;
-        drawnRows = (total == 0) ? 1 : static_cast<int>((total - 1) / terminalColumns()) + 1;
+        drawnRows = (total == 0) ? 1 : static_cast<int>((total - 1) / terminalColumns) + 1;
         drawnCursorRow = drawnRows - 1;
     } else {
         refresh();
@@ -230,6 +226,16 @@ void LineEditor::backspace() {
     memmove(&buffer[cursor - 1], &buffer[cursor], length - cursor);
     length--;
     cursor--;
+    buffer[length] = '\0';
+    refresh();
+}
+
+void LineEditor::deleteForward() {
+    if (cursor == length) {
+        return;
+    }
+    memmove(&buffer[cursor], &buffer[cursor + 1], length - cursor - 1);
+    length--;
     buffer[length] = '\0';
     refresh();
 }
@@ -279,15 +285,35 @@ void LineEditor::historyNext() {
 }
 
 bool LineEditor::feed(char c, const char** outLine) {
-    // Arrow keys arrive as ESC [ A..D, fed one byte at a time.
+    // Keys without a character arrive as escape sequences, fed one byte at a time.
     switch (escapeState) {
         case EscapeState::Escape:
             escapeState = (c == '[') ? EscapeState::Bracket : EscapeState::None;
+            escapeNumber = 0;
             return false;
 
         case EscapeState::Bracket:
+            if (c >= '0' && c <= '9') {
+                if (escapeNumber < 1000) {
+                    escapeNumber = escapeNumber * 10 + (c - '0');
+                }
+                return false;
+            }
             escapeState = EscapeState::None;
             switch (c) {
+                case '~':
+                    if (escapeNumber == 3) {
+                        deleteForward();
+                    }
+                    break;
+                case 'H':
+                    cursor = 0;
+                    refresh();
+                    break;
+                case 'F':
+                    cursor = length;
+                    refresh();
+                    break;
                 case 'A': historyPrevious(); break;
                 case 'B': historyNext(); break;
                 case 'C':

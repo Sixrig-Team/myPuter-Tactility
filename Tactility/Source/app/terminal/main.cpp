@@ -7,6 +7,7 @@
 #include <Tactility/app/terminal/TerminalRendererGeneric.h>
 #include <Tactility/app/terminal/TerminalRendererLvgl.h>
 #include <Tactility/app/terminal/TerminalRendererPpa.h>
+#include <Tactility/app/terminalsettings/TerminalSettings.h>
 
 #include <tactility/log.h>
 
@@ -18,9 +19,9 @@
 #include <tactility/device.h>
 #include <tactility/drivers/display.h>
 #include <tactility/module.h>
-#include <lvgl/devices/indev.h>
 #include <lvgl/module.h>
 #include <lvgl/widgets/toolbar.h>
+#include <lvgl_window_manager/system_bars.h>
 #include <lvgl_window_manager/window_manager.h>
 
 #include <cstring>
@@ -42,9 +43,16 @@ void onClosePressed(lv_event_t* event) {
     app_event_emit_close(ctx->appInstanceId);
 }
 
-void onCanvasClicked(lv_event_t* event) {
-    auto* toolbar = static_cast<lv_obj_t*>(lv_event_get_user_data(event));
-    lv_obj_set_hidden(toolbar, !lv_obj_is_hidden(toolbar));
+void onSettingsPressed(lv_event_t*) {
+    terminalsettings::start();
+}
+
+void onPreviousPage(void* userData) {
+    static_cast<WindowContext*>(userData)->renderer.requestPageScroll(true);
+}
+
+void onNextPage(void* userData) {
+    static_cast<WindowContext*>(userData)->renderer.requestPageScroll(false);
 }
 
 void createWidgets(lv_obj_t* root, void* userData) {
@@ -54,22 +62,22 @@ void createWidgets(lv_obj_t* root, void* userData) {
     lv_obj_set_style_pad_all(root, 0, LV_STATE_DEFAULT);
     lv_obj_set_style_pad_row(root, 0, LV_STATE_DEFAULT);
 
+    auto* toolbar = lvgl_toolbar_create(root, tr("Terminal"));
+    lvgl_toolbar_set_nav_action(toolbar, LV_SYMBOL_CLOSE, onClosePressed, ctx);
+    lvgl_toolbar_add_image_button_action(toolbar, LV_SYMBOL_SETTINGS, onSettingsPressed, nullptr);
+
     auto* canvas = lv_canvas_create(root);
     lv_obj_set_width(canvas, LV_PCT(100));
     lv_obj_set_flex_grow(canvas, 1);
-
-    // The toolbar only offers a touch close button. It's hidden to give the terminal all the room, and touching the terminal shows it on top.
-    if (lvgl_indev_exists(LV_INDEV_TYPE_POINTER)) {
-        auto* toolbar = lvgl_toolbar_create(root, tr("Terminal"));
-        lvgl_toolbar_set_nav_action(toolbar, LV_SYMBOL_CLOSE, onClosePressed, ctx);
-        lv_obj_set_floating(toolbar, true);
-        lv_obj_align(toolbar, LV_ALIGN_TOP_MID, 0, 0);
-        lv_obj_set_hidden(toolbar, true);
-        lv_obj_set_clickable(canvas, true);
-        lv_obj_add_event_cb(canvas, onCanvasClicked, LV_EVENT_SHORT_CLICKED, toolbar);
-    }
+    lv_obj_set_clickable(canvas, true);
+    // Dragging scrolls the terminal's history, not the window
+    lv_obj_remove_flag(canvas, LV_OBJ_FLAG_SCROLL_CHAIN);
 
     ctx->renderer.attachCanvas(canvas);
+
+    // The page buttons of the system bars scroll the history, also on devices without touch
+    system_bars_set_page_button_callbacks(onPreviousPage, onNextPage, ctx);
+    system_bars_set_page_buttons_visible(true);
 }
 
 void destroyWidgets(void* userData) {
@@ -85,18 +93,29 @@ bool hasArgument(int argc, char* argv[], const char* argument) {
     return false;
 }
 
-void runInWindow(Device* display) {
+/** The first argument that isn't an option is a script to run, e.g. a file that was opened in the Files app */
+const char* findScriptPath(int argc, char* argv[]) {
+    for (int i = 0; i < argc; i++) {
+        if (strncmp(argv[i], "--", 2) != 0) {
+            return argv[i];
+        }
+    }
+    return nullptr;
+}
+
+void runInWindow(Device* display, const char* scriptPath) {
     WindowContext ctx { .appInstanceId = app_scheduler_current_app_id() };
     WindowId window = window_manager_create_ext(ctx.appInstanceId, createWidgets, destroyWidgets, &ctx);
-    runTerminal(display, ctx.renderer, false);
+    runTerminal(display, ctx.renderer, false, scriptPath, terminalsettings::start);
     window_manager_remove(window);
 }
 
-void runFullscreen(Device* display) {
+void runFullscreen(Device* display, const char* scriptPath) {
     // Stop LVGL, because terminal has custom rendering
     auto lvgl_active = module_is_started(&lvgl_module);
-    if (lvgl_active) {
-        module_stop(&lvgl_module);
+    if (lvgl_active && module_stop(&lvgl_module) != ERROR_NONE) {
+        LOG_E(TAG, "Failed to stop LVGL");
+        return;
     }
 
     TerminalRendererPpa ppaRenderer;
@@ -104,7 +123,7 @@ void runFullscreen(Device* display) {
     TerminalRenderer& renderer = TerminalRendererPpa::isSupported()
         ? static_cast<TerminalRenderer&>(ppaRenderer)
         : static_cast<TerminalRenderer&>(genericRenderer);
-    runTerminal(display, renderer, true);
+    runTerminal(display, renderer, true, scriptPath);
 
     // If needed, restart LVGL
     if (lvgl_active && !module_is_started(&lvgl_module)) {
@@ -133,10 +152,11 @@ int main(int argc, char* argv[]) {
         memory_sufficient &&
         !hasArgument(argc, argv, "--no-lvgl");
 
+    const char* scriptPath = findScriptPath(argc, argv);
     if (useLvgl) {
-        runInWindow(display_device);
+        runInWindow(display_device, scriptPath);
     } else {
-        runFullscreen(display_device);
+        runFullscreen(display_device, scriptPath);
     }
 
     device_put(display_device);

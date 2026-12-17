@@ -14,9 +14,11 @@ extern const lv_obj_class_t lvgl_icon_button_filled_class;
 extern const lv_obj_class_t lvgl_icon_button_tonal_class;
 extern const lv_obj_class_t lvgl_sliderbox_class;
 extern const lv_obj_class_t lvgl_card_class;
+extern const lv_obj_class_t lvgl_tile_card_class;
 extern const lv_obj_class_t lvgl_focus_container_class;
 extern const lv_obj_class_t lvgl_chip_class;
 extern const lv_obj_class_t lvgl_badge_class;
+extern const lv_obj_class_t lvgl_warning_badge_class;
 extern const lv_obj_class_t lvgl_page_indicator_class;
 extern const lv_obj_class_t lvgl_page_indicator_dot_class;
 extern const lv_obj_class_t lvgl_step_indicator_class;
@@ -28,6 +30,7 @@ extern const lv_obj_class_t lvgl_text_button_class;
 extern const lv_obj_class_t lvgl_pathbar_button_class;
 extern const lv_obj_class_t lvgl_tabs_class;
 extern const lv_obj_class_t lvgl_tabs_tab_class;
+extern const lv_obj_class_t lvgl_statusbar_class;
 extern const lv_obj_class_t lvgl_statusline_class;
 extern const lv_obj_class_t lvgl_statusline_dot_class;
 
@@ -112,6 +115,8 @@ extern const lv_obj_class_t lvgl_statusline_dot_class;
 #define STEP_INDICATOR_GAP STEP_INDICATOR_MARGIN
 #define BADGE_COLOR COLOR_ON_SURFACE
 #define BADGE_SIZE (6 + (((LV_DPX_CALC(theme->disp_dpi, 8) - 6) * theme->config.size) / 100))
+#define WARNING_BADGE_COLOR COLOR_ON_SURFACE
+#define WARNING_BADGE_MARK_COLOR COLOR_SURFACE
 #define SCROLLBAR_COLOR COLOR_ON_SURFACE
 #define SCROLLBAR_WIDTH (2 + (((LV_DPX_CALC(theme->disp_dpi, 3) - 2) * theme->config.size) / 100))
 #define SCROLLBAR_PAD 1
@@ -204,6 +209,7 @@ extern const lv_obj_class_t lvgl_statusline_dot_class;
 #define TAB_PAD (2 + (((SPACE_1 - 2) * theme->config.spacing) / 100))
 #define TAB_SHAPE SHAPE_CONTROL
 #define TAB_PAGE_PAD DENSITY_CONTAINER_PAD
+#define STATUSBAR_SIDE_COLOR (lv_color_mix(lv_color_black(), COLOR_SURFACE, LV_OPA_20))
 #define STATUSLINE_DOT_SIZE (5 + (((LV_DPX_CALC(theme->disp_dpi, 7) - 5) * theme->config.size) / 100))
 #define STATUSLINE_PAD_HOR (4 + (((SPACE_3 - 4) * theme->config.spacing) / 100))
 #define STATUSLINE_PAD_VER (LV_DPX_CALC(theme->disp_dpi, 4) + (1 + (((SPACE_1 - 1) * theme->config.spacing) / 100)))
@@ -259,6 +265,7 @@ typedef struct {
     lv_style_t step_indicator_segment;
     lv_style_t step_indicator_segment_finished;
     lv_style_t badge;
+    lv_style_t warning_badge;
     lv_style_t chip;
 #if LV_USE_BUTTON || LV_USE_MSGBOX
     lv_style_t button;
@@ -349,6 +356,7 @@ typedef struct {
 #endif
     lv_style_t list;
     lv_style_t list_item;
+    lv_style_t list_item_highlight;
     lv_style_t list_subheader;
 #if LV_USE_TABVIEW
     lv_style_t tabview_tabs;
@@ -359,6 +367,7 @@ typedef struct {
 #if LV_USE_TABVIEW
     lv_style_t tabview_page;
 #endif
+    lv_style_t statusbar_side;
     lv_style_t statusline;
     lv_style_t statusline_dot;
     lv_style_t statusline_dot_warning;
@@ -644,6 +653,10 @@ static void style_init(my_theme_t * theme)
     lv_style_set_radius(&theme->styles.badge, LV_RADIUS_CIRCLE);
     lv_style_set_bg_color(&theme->styles.badge, BADGE_COLOR);
     lv_style_set_bg_opa(&theme->styles.badge, LV_OPA_COVER);
+
+    style_init_reset(&theme->styles.warning_badge);
+    lv_style_set_bg_color(&theme->styles.warning_badge, WARNING_BADGE_COLOR);
+    lv_style_set_text_color(&theme->styles.warning_badge, WARNING_BADGE_MARK_COLOR);
 
     style_init_reset(&theme->styles.chip);
     lv_style_set_bg_color(&theme->styles.chip, COLOR_SURFACE);
@@ -960,7 +973,6 @@ static void style_init(my_theme_t * theme)
     lv_style_set_pad_hor(&theme->styles.list, 0);
     lv_style_set_pad_ver(&theme->styles.list, 0);
     lv_style_set_pad_gap(&theme->styles.list, 0);
-    lv_style_set_clip_corner(&theme->styles.list, true);
 
     style_init_reset(&theme->styles.list_item);
     lv_style_set_bg_opa(&theme->styles.list_item, LV_OPA_TRANSP);
@@ -972,6 +984,9 @@ static void style_init(my_theme_t * theme)
     lv_style_set_pad_hor(&theme->styles.list_item, LIST_ITEM_PAD_HOR);
     lv_style_set_pad_ver(&theme->styles.list_item, LIST_ITEM_PAD_VER);
     lv_style_set_pad_column(&theme->styles.list_item, LIST_ITEM_GAP);
+
+    style_init_reset(&theme->styles.list_item_highlight);
+    lv_style_set_radius(&theme->styles.list_item_highlight, SHAPE_CONTAINER);
 
     style_init_reset(&theme->styles.list_subheader);
     lv_style_set_text_font(&theme->styles.list_subheader, theme->config.font_small);
@@ -1001,6 +1016,10 @@ static void style_init(my_theme_t * theme)
     style_init_reset(&theme->styles.tabview_page);
     lv_style_set_pad_all(&theme->styles.tabview_page, TAB_PAGE_PAD);
 #endif
+
+    style_init_reset(&theme->styles.statusbar_side);
+    lv_style_set_bg_color(&theme->styles.statusbar_side, STATUSBAR_SIDE_COLOR);
+    lv_style_set_bg_opa(&theme->styles.statusbar_side, LV_OPA_COVER);
 
     style_init_reset(&theme->styles.statusline);
     lv_style_set_bg_opa(&theme->styles.statusline, LV_OPA_TRANSP);
@@ -1659,6 +1678,16 @@ static void theme_apply(lv_theme_t * th, lv_obj_t * obj)
         lv_obj_add_style(obj, &theme->styles.badge, 0);
         return;
     }
+    if(lv_obj_check_type(obj, &lvgl_warning_badge_class)) {
+        /* warning_badge */
+        lv_obj_add_style(obj, &theme->styles.warning_badge, 0);
+        return;
+    }
+    if(lv_obj_check_type(obj, &lvgl_statusbar_class)) {
+        /* statusbar */
+        lv_obj_add_style(obj, &theme->styles.statusbar_side, LV_STATE_USER_1);
+        return;
+    }
     if(lv_obj_check_type(obj, &lvgl_statusline_class)) {
         /* statusline */
         lv_obj_add_style(obj, &theme->styles.statusline, 0);
@@ -1698,6 +1727,13 @@ static void theme_apply(lv_theme_t * th, lv_obj_t * obj)
     }
     if(lv_obj_check_type(obj, &lvgl_card_class)) {
         /* card */
+        lv_obj_add_style(obj, &theme->styles.card, 0);
+        lv_obj_add_style(obj, &theme->styles.focus_ring, LV_STATE_FOCUS_KEY);
+        lv_obj_add_style(obj, &theme->styles.scrollbar, LV_PART_SCROLLBAR);
+        return;
+    }
+    if(lv_obj_check_type(obj, &lvgl_tile_card_class)) {
+        /* tile_card */
         lv_obj_add_style(obj, &theme->styles.card, 0);
         lv_obj_add_style(obj, &theme->styles.focus_ring, LV_STATE_FOCUS_KEY);
         lv_obj_add_style(obj, &theme->styles.scrollbar, LV_PART_SCROLLBAR);
@@ -1873,6 +1909,9 @@ static void theme_apply(lv_theme_t * th, lv_obj_t * obj)
         lv_obj_add_style(obj, &theme->styles.inverted, LV_STATE_PRESSED);
         lv_obj_add_style(obj, &theme->styles.inverted, LV_STATE_FOCUS_KEY);
         lv_obj_add_style(obj, &theme->styles.disabled, LV_STATE_DISABLED);
+        lv_obj_add_style(obj, &theme->styles.list_item_highlight, LV_STATE_PRESSED);
+        lv_obj_add_style(obj, &theme->styles.list_item_highlight, LV_STATE_FOCUS_KEY);
+        lv_obj_add_style(obj, &theme->styles.list_item_highlight, LV_STATE_CHECKED);
         return;
     }
 #endif
@@ -1894,6 +1933,9 @@ static void theme_apply(lv_theme_t * th, lv_obj_t * obj)
         lv_obj_add_style(obj, &theme->styles.inverted, LV_STATE_PRESSED);
         lv_obj_add_style(obj, &theme->styles.inverted, LV_STATE_FOCUS_KEY);
         lv_obj_add_style(obj, &theme->styles.disabled, LV_STATE_DISABLED);
+        lv_obj_add_style(obj, &theme->styles.list_item_highlight, LV_STATE_PRESSED);
+        lv_obj_add_style(obj, &theme->styles.list_item_highlight, LV_STATE_FOCUS_KEY);
+        lv_obj_add_style(obj, &theme->styles.list_item_highlight, LV_STATE_CHECKED);
         return;
     }
 #if LV_USE_TABLE

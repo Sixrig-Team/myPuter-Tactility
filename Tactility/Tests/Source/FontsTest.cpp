@@ -31,7 +31,7 @@ public:
 
 } // namespace
 
-TEST_CASE("loadMonoFont loads the system monospace font with the printable ASCII glyphs") {
+TEST_CASE("loadMonoFont loads the system monospace font with the terminal's glyphs") {
     DataDirectory data_directory;
     BinFont* font = lvgl::loadMonoFont();
     REQUIRE(font != nullptr);
@@ -51,10 +51,19 @@ TEST_CASE("loadMonoFont loads the system monospace font with the printable ASCII
         CHECK_EQ(glyph.advance_x16, reference.advance_x16);
     }
 
-    BinFontGlyph glyph;
-    CHECK_FALSE(binfont_get_glyph(font, 0xE9, &glyph));
+    // Latin-1, box drawing, block elements and the replacement character, with the same advance
+    for (const uint32_t codepoint : { 0xE9u, 0x2500u, 0x253Cu, 0x2588u, 0xFFFDu }) {
+        CAPTURE(codepoint);
+        BinFontGlyph glyph;
+        REQUIRE(binfont_get_glyph(font, codepoint, &glyph));
+        CHECK_EQ(glyph.advance_x16, reference.advance_x16);
+    }
 
-    binfont_close(font);
+    // Arrows aren't included
+    BinFontGlyph glyph;
+    CHECK_FALSE(binfont_get_glyph(font, 0x2192, &glyph));
+
+    lvgl::closeMonoFont(font);
 }
 
 TEST_CASE("updateFontCache and loadFonts use a custom regular font and size") {
@@ -83,8 +92,8 @@ TEST_CASE("updateFontCache and loadFonts use a custom regular font and size") {
 TEST_CASE("getTtfCharacterCount counts the characters of a TTF") {
     DataDirectory data_directory;
     CHECK(lvgl::getTtfCharacterCount(TACTILITY_TEST_FONTS_DIR "/AdwaitaSans-Regular.ttf") > lvgl::LARGE_FONT_CHARACTER_COUNT);
-    CHECK(lvgl::getTtfCharacterCount("system/fonts/AdwaitaSans.ttf") < lvgl::LARGE_FONT_CHARACTER_COUNT);
-    CHECK_EQ(lvgl::getTtfCharacterCount("system/fonts/missing.ttf"), 0);
+    CHECK(lvgl::getTtfCharacterCount("system_resources/fonts/AdwaitaSans.ttf") < lvgl::LARGE_FONT_CHARACTER_COUNT);
+    CHECK_EQ(lvgl::getTtfCharacterCount("system_resources/fonts/missing.ttf"), 0);
 }
 
 TEST_CASE("updateFontCache fails for a file that is not a TrueType font") {
@@ -108,7 +117,7 @@ TEST_CASE("the firmware has the fonts of the default size, generated like the fi
 
     DataDirectory data_directory;
     const BinFontGeneratorConfig config = {
-        .ttf_path = "system/fonts/AdwaitaSans.ttf",
+        .ttf_path = "system_resources/fonts/AdwaitaSans.ttf",
         .ttf_data = nullptr,
         .ttf_size = 0,
         .size = 14,

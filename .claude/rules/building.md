@@ -21,12 +21,13 @@ ninja -C buildsim              # build firmware + tests
 
 ```bash
 python device.py <device-id>   # generate sdkconfig for device (e.g. lilygo-tdeck)
-python device.py <device-id> --dev  # dev mode: force 4MB partition table
 idf.py build                   # build firmware
 idf.py flash monitor            # flash and monitor
 ```
 
-Device IDs are the folder names under `Devices/` (e.g. `lilygo-tdeck`, `m5stack-cores3`, `cyd-2432s028r`).
+Firmware is optimized for size (`-Os`). `python device.py <device-id> --debug` optimizes for debugging (`-Og`, except on 4MB flash) and enables runtime checks: stack protection, comprehensive heap poisoning and LVGL object asserts. Debug builds are slower, so don't use them to measure performance. Debug settings must not change the layout of public structs (ADR 0030).
+
+Device IDs are the folder names under `Devices/` (e.g. `lilygo-tdeck`, `m5stack-cores3`, `generic-esp32`).
 
 ### Windows: activating the ESP-IDF environment
 

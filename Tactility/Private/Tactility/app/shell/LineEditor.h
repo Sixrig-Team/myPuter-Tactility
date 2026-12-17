@@ -19,9 +19,9 @@ public:
     static constexpr size_t MAX_LINE = 256;
     static constexpr int HISTORY_SIZE = 16;
 
-    /** Terminal width in columns to assume, since there is no ioctl(TIOCGWINSZ) here. Call once at
-     * startup with whatever the terminal app passed on the command line. */
-    static void setTerminalColumns(int columns);
+    /** Terminal width in columns to assume, since there is no ioctl(TIOCGWINSZ) here. Call before
+     * begin(). */
+    void setTerminalColumns(int columns);
 
     /** Draws the prompt and resets the edit buffer. */
     void begin(const char* prompt);
@@ -39,16 +39,18 @@ public:
 private:
     void complete();
 
-    /** Terminal width in columns, used to work out how many rows the line occupies. */
-    int terminalColumns() const;
     void insert(char c);
     void backspace();
+    void deleteForward();
     void historyPrevious();
     void historyNext();
     void replaceBuffer(const char* text);
     void pushHistory(const char* line);
 
     const char* prompt = "$ ";
+
+    // Terminal width, used to work out how many rows the line occupies
+    int terminalColumns = 80;
 
     /*
      * Printable width of the prompt, which is not strlen() once it carries colour: SGR escapes take
@@ -74,11 +76,13 @@ private:
     // -1 means "editing a new line"; otherwise an index into history, counting back from newest.
     int historyIndex = -1;
 
-    // Escape-sequence state: arrow keys arrive as ESC [ A .. ESC [ D.
+    // Escape-sequence state: arrow keys arrive as ESC [ A .. ESC [ D, Delete as ESC [ 3 ~.
     enum class EscapeState {
         None,
         Escape,
         Bracket
     };
     EscapeState escapeState = EscapeState::None;
+    // The number of an ESC [ <number> ~ sequence so far
+    int escapeNumber = 0;
 };
